@@ -7,11 +7,18 @@
   const ETAPE_ELEVATION_M = 4850;
   const MAX_CHAT_HISTORY = 30;
 
+  const VALID_GEMINI_MODELS = [
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+    'gemini-helium',
+    'gemini-3.8-flash'
+  ];
+
   const DEFAULT_SETTINGS = {
     intervalsAthleteId: '',
     intervalsApiKey: '',
     geminiApiKey: '',
-    geminiModel: 'gemini-helium',
+    geminiModel: 'gemini-4-neon',
     gasUrl: '',
     gasToken: ''
   };
@@ -126,10 +133,11 @@
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
+        const savedModel = (parsed.geminiModel || '').trim();
         appState.settings = {
           ...DEFAULT_SETTINGS,
           ...parsed,
-          geminiModel: (parsed.geminiModel || '').trim() || DEFAULT_SETTINGS.geminiModel
+          geminiModel: VALID_GEMINI_MODELS.includes(savedModel) ? savedModel : DEFAULT_SETTINGS.geminiModel
         };
       }
     } catch (err) {
@@ -850,7 +858,7 @@
           contents,
           generationConfig: {
             temperature: 0.65,
-            maxOutputTokens: 1024
+            maxOutputTokens: 8192
           }
         })
       });
@@ -862,7 +870,11 @@
 
       const data = await res.json();
       const replyText =
-        data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() ||
+        data?.candidates?.[0]?.content?.parts
+          ?.filter((p) => !p.thought && p.text)
+          .map((p) => p.text)
+          .join('\n')
+          .trim() ||
         'I did not receive a text response. Please try again.';
 
       const assistantMsg = {
