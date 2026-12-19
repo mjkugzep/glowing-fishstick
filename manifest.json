@@ -1,0 +1,25 @@
+{
+  "name": "Étape Coach 2027",
+  "short_name": "Étape Coach",
+  "description": "Mobile-first endurance cycling coaching PWA targeting a sub-10-hour finish at L'Étape du Tour 2027 (Cluses to Les Saisies).",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230f172a'/%3E%3Cpath d='M36 132 L78 72 L108 106 L132 76 L156 132 Z' fill='none' stroke='%2338bdf8' stroke-width='10' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='96' cy='50' r='10' fill='%23f59e0b'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='104' fill='%230f172a'/%3E%3Cpath d='M96 352 L208 192 L288 284 L352 204 L416 352 Z' fill='none' stroke='%2338bdf8' stroke-width='26' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='256' cy='132' r='26' fill='%23f59e0b'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

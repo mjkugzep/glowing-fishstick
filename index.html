@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Étape Coach">
+  <title>Étape Coach 2027 — L'Étape du Tour</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M12 44 L26 24 L36 36 L44 26 L52 44 Z' fill='none' stroke='%2338bdf8' stroke-width='4' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='17' r='4' fill='%23f59e0b'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-brand">
+        <div class="brand-row">
+          <h1 class="app-title">Étape Coach</h1>
+          <span id="countdown-badge" class="countdown-badge">--d</span>
+        </div>
+        <span id="sync-status-pill" class="sync-pill" aria-live="polite">Not synced</span>
+      </div>
+
+      <div class="header-actions">
+        <button id="sync-btn" class="btn btn-primary btn-sync" type="button" aria-label="Sync data">
+          <svg class="icon icon-sync" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+          <span>Sync</span>
+        </button>
+
+        <button id="settings-btn" class="icon-btn" type="button" aria-label="Open Settings">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="app-main">
+      <!-- TAB 1: TODAY -->
+      <section id="tab-today" class="tab-panel active" aria-label="Today">
+        <div id="setup-prompt" class="card setup-card hidden">
+          <div class="setup-card-content">
+            <strong>Connect your coaching stack</strong>
+            <p>Tap the gear icon in the top-right corner to add your Intervals.icu, Google Apps Script, and Gemini API credentials.</p>
+          </div>
+          <button id="setup-open-btn" class="btn btn-secondary" type="button">Open Settings</button>
+        </div>
+
+        <!-- Readiness Verdict Banner -->
+        <article id="readiness-banner" class="card readiness-card readiness-neutral">
+          <div class="readiness-header">
+            <div>
+              <div class="section-eyebrow">Readiness Verdict</div>
+              <h2 id="readiness-verdict" class="readiness-title">AWAITING DATA</h2>
+            </div>
+            <span id="readiness-dot" class="readiness-indicator" aria-hidden="true"></span>
+          </div>
+          <p id="readiness-reason" class="readiness-reason">Tap Sync after configuring Intervals.icu to evaluate today's RHR, HRV, sleep, and form against your 7-day baseline.</p>
+
+          <div class="metric-grid">
+            <div class="metric-pill">
+              <span class="metric-label">RHR</span>
+              <span id="metric-rhr" class="metric-value">--</span>
+              <span id="metric-rhr-sub" class="metric-sub">bpm</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">HRV</span>
+              <span id="metric-hrv" class="metric-value">--</span>
+              <span id="metric-hrv-sub" class="metric-sub">ms</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">Sleep</span>
+              <span id="metric-sleep" class="metric-value">--</span>
+              <span id="metric-sleep-sub" class="metric-sub">hrs / score</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">TSB</span>
+              <span id="metric-tsb" class="metric-value">--</span>
+              <span id="metric-tsb-sub" class="metric-sub">Form</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Today's Calendar Workout Card -->
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Today's Workout</h2>
+            <span id="today-date-label" class="card-meta"></span>
+          </div>
+          <div id="calendar-today-list" class="calendar-list">
+            <div class="empty-state">No calendar events loaded. Configure GAS URL &amp; token in Settings, then tap Sync.</div>
+          </div>
+          <div class="fueling-box" role="note">
+            <div class="fueling-title">HNF1A MODY / Dapagliflozin Fueling</div>
+            <p>750–1,000 ml water + electrolytes + 30–40 g carbs/hr on rides &gt;60m; normal carb meal post-ride.</p>
+          </div>
+        </article>
+
+        <!-- Quick Morning Check-In Form -->
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Morning Check-In</h2>
+            <span id="checkin-count-label" class="card-meta">0 notes</span>
+          </div>
+          <form id="checkin-form" class="checkin-form">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="checkin-weight">Weight (kg)</label>
+                <input id="checkin-weight" type="number" step="0.1" min="50" max="150" placeholder="89.0" inputmode="decimal">
+              </div>
+              <div class="form-group">
+                <label>Legs / Energy (1–5)</label>
+                <div class="energy-selector" role="radiogroup" aria-label="Legs and Energy 1 to 5">
+                  <button type="button" class="energy-btn" data-value="1" aria-pressed="false">1</button>
+                  <button type="button" class="energy-btn" data-value="2" aria-pressed="false">2</button>
+                  <button type="button" class="energy-btn active" data-value="3" aria-pressed="true">3</button>
+                  <button type="button" class="energy-btn" data-value="4" aria-pressed="false">4</button>
+                  <button type="button" class="energy-btn" data-value="5" aria-pressed="false">5</button>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="checkin-notes">Symptoms / Notes</label>
+              <input id="checkin-notes" type="text" maxlength="240" placeholder="e.g., Fresh legs, slight sinus congestion, good breakfast">
+            </div>
+            <button id="save-note-btn" class="btn btn-primary btn-block" type="submit">Save Note</button>
+          </form>
+          <div id="latest-note-preview" class="latest-note hidden"></div>
+        </article>
+
+        <!-- Recent Activities (Last 5) -->
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Recent Activities</h2>
+            <span class="card-meta">Last 5</span>
+          </div>
+          <div id="activities-list" class="activities-list">
+            <div class="empty-state">No activities synced yet.</div>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 2: COACH (GEMINI CHAT) -->
+      <section id="tab-coach" class="tab-panel tab-panel-chat" aria-label="Coach Chat">
+        <div class="chat-toolbar">
+          <div class="chat-toolbar-info">
+            <h2 class="card-title">AI Cycling Coach</h2>
+            <span id="coach-model-label" class="card-meta">gemini-2.5-flash</span>
+          </div>
+          <button id="clear-chat-btn" class="btn btn-ghost btn-sm" type="button">Clear Chat</button>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" aria-live="polite">
+          <div class="chat-welcome">
+            <div class="chat-welcome-icon" aria-hidden="true">🏔️</div>
+            <h3>Sub-10h L'Étape Coach</h3>
+            <p>Ask about today's readiness, pacing on Col de la Colombière or Aravis, fueling with HNF1A MODY, or ask me to schedule a workout directly to your Google Calendar.</p>
+            <div class="quick-prompts">
+              <button type="button" class="quick-prompt-btn" data-prompt="How should I adjust today's workout based on my readiness?">Adjust today's session</button>
+              <button type="button" class="quick-prompt-btn" data-prompt="Summarize my last 7 days of training load and recovery.">7-day load summary</button>
+              <button type="button" class="quick-prompt-btn" data-prompt="Propose a Z2 endurance ride for tomorrow morning and add it to my calendar.">Schedule Z2 ride</button>
+            </div>
+          </div>
+        </div>
+
+        <form id="chat-form" class="chat-input-bar">
+          <textarea id="chat-input" rows="1" placeholder="Ask your coach..." aria-label="Message coach"></textarea>
+          <button id="chat-send-btn" class="btn btn-primary btn-send" type="submit" aria-label="Send message">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"/>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+            </svg>
+          </button>
+        </form>
+      </section>
+
+      <!-- TAB 3: TRENDS -->
+      <section id="tab-trends" class="tab-panel" aria-label="Trends">
+        <div class="stats-strip">
+          <div class="stat-box">
+            <span class="stat-label">7-Day TSS</span>
+            <span id="trend-tss-7d" class="stat-value">--</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Current CTL</span>
+            <span id="trend-ctl-now" class="stat-value">--</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">CTL Ramp / wk</span>
+            <span id="trend-ctl-ramp" class="stat-value">--</span>
+          </div>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Fitness &amp; Form (42d)</h2>
+            <span class="target-pill">June 2027 Target: 70–80 CTL</span>
+          </div>
+          <div class="chart-container">
+            <canvas id="fitness-chart" aria-label="Fitness and Form chart showing CTL, ATL, and TSB"></canvas>
+          </div>
+          <div id="fitness-chart-empty" class="empty-state hidden">Sync Intervals.icu to view your 42-day CTL/ATL/TSB trend.</div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Autonomic Recovery (42d)</h2>
+            <span class="card-meta">RHR &amp; HRV</span>
+          </div>
+          <div class="chart-container">
+            <canvas id="recovery-chart" aria-label="Autonomic Recovery chart showing RHR and HRV"></canvas>
+          </div>
+          <div id="recovery-chart-empty" class="empty-state hidden">Sync Intervals.icu to view your 42-day RHR and HRV trend.</div>
+        </article>
+      </section>
+
+      <!-- TAB 4: L'ÉTAPE 2027 CALCULATOR -->
+      <section id="tab-calc" class="tab-panel" aria-label="L'Étape 2027 Calculator">
+        <article id="calc-result-card" class="card calc-hero">
+          <div class="calc-hero-top">
+            <div>
+              <div class="section-eyebrow">Cluses → Les Saisies • 4,850 m D+</div>
+              <div class="calc-time-label">Projected Total Time</div>
+            </div>
+            <span id="calc-status-badge" class="status-badge badge-green">SUB-10H</span>
+          </div>
+          <div id="calc-total-time" class="calc-total-time">--:--</div>
+          <div class="calc-cutoff-bar">
+            <div class="cutoff-track">
+              <div id="cutoff-fill" class="cutoff-fill"></div>
+              <div class="cutoff-mark mark-10" title="10:00 Sub-10 target"></div>
+              <div class="cutoff-mark mark-1030" title="10:30 Cut-off"></div>
+            </div>
+            <div class="cutoff-labels">
+              <span>7:00</span>
+              <span>10:00 Target</span>
+              <span>10:30 Cut-off</span>
+              <span>12:00</span>
+            </div>
+          </div>
+
+          <div class="metric-grid metric-grid-4">
+            <div class="metric-pill">
+              <span class="metric-label">P_climb</span>
+              <span id="calc-power" class="metric-value">--</span>
+              <span class="metric-sub">W</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">W/kg</span>
+              <span id="calc-wkg" class="metric-value">--</span>
+              <span class="metric-sub">rider</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">VAM</span>
+              <span id="calc-vam" class="metric-value">--</span>
+              <span class="metric-sub">m/h</span>
+            </div>
+            <div class="metric-pill">
+              <span class="metric-label">Climb</span>
+              <span id="calc-climb-time" class="metric-value">--</span>
+              <span class="metric-sub">hrs</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Rider &amp; Pacing Parameters</h2>
+            <button id="calc-reset-btn" class="btn btn-ghost btn-sm" type="button">Reset</button>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-rider-weight">Rider Weight</label>
+              <span id="val-rider-weight" class="slider-val">89.0 kg</span>
+            </div>
+            <input id="slider-rider-weight" type="range" min="80" max="100" step="0.5" value="89">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-bike-weight">Bike + Kit Weight</label>
+              <span id="val-bike-weight" class="slider-val">10.5 kg</span>
+            </div>
+            <input id="slider-bike-weight" type="range" min="8" max="14" step="0.5" value="10.5">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-ftp">FTP</label>
+              <span id="val-ftp" class="slider-val">280 W</span>
+            </div>
+            <input id="slider-ftp" type="range" min="200" max="320" step="1" value="280">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-intensity">Climbing Intensity</label>
+              <span id="val-intensity" class="slider-val">78% FTP</span>
+            </div>
+            <input id="slider-intensity" type="range" min="70" max="88" step="1" value="78">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-fade">Late-Race Fade</label>
+              <span id="val-fade" class="slider-val">5%</span>
+            </div>
+            <input id="slider-fade" type="range" min="0" max="15" step="1" value="5">
+          </div>
+
+          <div class="allowance-box">
+            <div class="allowance-row">
+              <div>
+                <div class="allowance-title">Descent + Valley + Feed Stops</div>
+                <div class="allowance-sub">Default allowance: 2.75 h (165 min)</div>
+              </div>
+              <label class="toggle-switch" aria-label="Edit fixed allowance">
+                <input id="toggle-edit-allowance" type="checkbox">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+            <div id="allowance-editor" class="allowance-editor hidden">
+              <div class="slider-header">
+                <label for="slider-allowance">Non-climbing Time</label>
+                <span id="val-allowance" class="slider-val">2.75 h</span>
+              </div>
+              <input id="slider-allowance" type="range" min="1.75" max="4.0" step="0.05" value="2.75">
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Bottom 4-Tab Navigation -->
+    <nav class="bottom-nav" aria-label="Primary Navigation">
+      <button class="nav-tab active" type="button" data-tab="today" aria-current="page">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 10.5 12 3l9 7.5"/>
+          <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/>
+        </svg>
+        <span>Today</span>
+      </button>
+
+      <button class="nav-tab" type="button" data-tab="coach">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>Coach</span>
+      </button>
+
+      <button class="nav-tab" type="button" data-tab="trends">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+        </svg>
+        <span>Trends</span>
+      </button>
+
+      <button class="nav-tab" type="button" data-tab="calc">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 3 4 21"/>
+          <path d="m16 3 4 18"/>
+          <path d="M2 15h20"/>
+          <path d="M9 10h6"/>
+        </svg>
+        <span>L'Étape</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Settings Modal / Drawer -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settings-title">Settings &amp; Credentials</h2>
+        <button id="settings-close-btn" class="icon-btn" type="button" aria-label="Close Settings">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <p class="modal-note">Stored locally in your browser (<code>etape_coach_settings</code>). Never hardcoded or sent anywhere except the APIs you configure.</p>
+      <form id="settings-form" class="settings-form">
+        <div class="form-group">
+          <label for="setting-intervals-id">Intervals.icu Athlete ID</label>
+          <input id="setting-intervals-id" type="text" placeholder="i12345" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="setting-intervals-key">Intervals.icu API Key</label>
+          <input id="setting-intervals-key" type="password" placeholder="Paste API key" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="setting-gemini-key">Gemini API Key</label>
+          <input id="setting-gemini-key" type="password" placeholder="AIza..." autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="setting-gemini-model">Gemini Model</label>
+          <input id="setting-gemini-model" type="text" placeholder="gemini-2.5-flash" value="gemini-2.5-flash" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="setting-gas-url">Google Apps Script Web App URL</label>
+          <input id="setting-gas-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="setting-gas-token">GAS Shared Secret Token</label>
+          <input id="setting-gas-token" type="password" placeholder="Matches API_TOKEN in Code.gs" autocomplete="off">
+        </div>
+        <div class="modal-actions">
+          <button id="settings-cancel-btn" class="btn btn-secondary" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast-container" class="toast-container" aria-live="assertive" aria-atomic="true"></div>
+</body>
+</html>
