@@ -586,12 +586,14 @@
     }
 
     // Tomorrow's Calendar Events
-    const tomorrowYmd = formatDateYMD(new Date(Date.now() + 86400000));
+    const now = new Date();
+    const tomorrowStr = formatDateYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
     const tomorrowLabel = $('#tomorrow-date-label');
-    if (tomorrowLabel) tomorrowLabel.textContent = formatShortDate(tomorrowYmd);
-    const tomorrowEvents = (appState.calendarEvents || []).filter((ev) => {
+    if (tomorrowLabel) tomorrowLabel.textContent = formatShortDate(tomorrowStr);
+    const tomorrowEvents = appState.calendarEvents.filter((ev) => {
       if (!ev.start) return false;
-      return formatDateYMD(new Date(ev.start)) === tomorrowYmd;
+      const evDate = new Date(ev.start);
+      return formatDateYMD(evDate) === tomorrowStr;
     });
     const tomorrowList = $('#tomorrow-events');
     if (tomorrowList) {
