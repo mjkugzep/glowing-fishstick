@@ -585,6 +585,36 @@
       calList.innerHTML = '<div class="empty-state">No calendar events loaded. Configure GAS URL &amp; token in Settings, then tap Sync.</div>';
     }
 
+    // Tomorrow's Calendar Events
+    const tomorrowYmd = formatDateYMD(new Date(Date.now() + 86400000));
+    const tomorrowLabel = $('#tomorrow-date-label');
+    if (tomorrowLabel) tomorrowLabel.textContent = formatShortDate(tomorrowYmd);
+    const tomorrowEvents = (appState.calendarEvents || []).filter((ev) => {
+      if (!ev.start) return false;
+      return formatDateYMD(new Date(ev.start)) === tomorrowYmd;
+    });
+    const tomorrowList = $('#tomorrow-events');
+    if (tomorrowList) {
+      if (tomorrowEvents.length > 0) {
+        tomorrowList.innerHTML = tomorrowEvents
+          .map((ev) => {
+            const s = new Date(ev.start);
+            const e = new Date(ev.end);
+            const timeRange = `${formatTimeHHMM(s)} – ${formatTimeHHMM(e)}`;
+            return `
+              <div class="calendar-item">
+                <div class="calendar-item-time">${escapeHtml(timeRange)}</div>
+                <div class="calendar-item-title">${escapeHtml(ev.title)}</div>
+                ${ev.description ? `<div class="calendar-item-desc">${escapeHtml(ev.description)}</div>` : ''}
+              </div>
+            `;
+          })
+          .join('');
+      } else {
+        tomorrowList.innerHTML = '<div class="empty-state">No sessions scheduled for tomorrow.</div>';
+      }
+    }
+
     // Latest Morning Check-In Notes preview
     const notes = appState.driveState.notes || [];
     $('#checkin-count-label').textContent = `${notes.length} note${notes.length === 1 ? '' : 's'}`;
