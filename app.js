@@ -11,7 +11,7 @@
     intervalsAthleteId: '',
     intervalsApiKey: '',
     geminiApiKey: '',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-helium',
     gasUrl: '',
     gasToken: ''
   };
