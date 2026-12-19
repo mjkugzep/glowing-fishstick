@@ -32,12 +32,50 @@
     allowance: 2.75
   };
 
+  const REVIEW_START_DATE = '2026-12-21';
+
+  const DEFAULT_STRATEGY = {
+    glidePath: [
+      { date: '2026-12-19', phase: 'Baseline', ctl: 10, weight: 94.5, ftp: 250, isGate: false, gate: 'Consistent Z2 rebuild' },
+      { date: '2027-01-18', phase: 'Base 1 (Rebuild)', ctl: 24, weight: 93.7, ftp: 255, isGate: true, gate: '2h Z2 ride, decoupling < 5%' },
+      { date: '2027-02-15', phase: 'Base 2 (Aerobic)', ctl: 36, weight: 92.8, ftp: 260, isGate: true, gate: '3h Z2 ride, 1,000m D+' },
+      { date: '2027-03-15', phase: 'Build 1 (Tempo/SS)', ctl: 48, weight: 91.9, ftp: 268, isGate: true, gate: '2x20m @ 88-90% FTP; eFTP check' },
+      { date: '2027-04-12', phase: 'Spring / Absorb', ctl: 52, weight: 91.5, ftp: 270, isGate: true, gate: 'Maintain CTL across Mar 27-Apr 3 ski week' },
+      { date: '2027-05-10', phase: 'Build 2 (Climbing)', ctl: 64, weight: 90.6, ftp: 276, isGate: true, gate: '4-5h ride, 2,000m+ D+, fueling test' },
+      { date: '2027-06-07', phase: 'Peak (Alpine Sim)', ctl: 74, weight: 89.7, ftp: 282, isGate: true, gate: '6h+ / 3,000m+ D+ dress rehearsal' },
+      { date: '2027-07-05', phase: 'Taper (Race Ready)', ctl: 71, weight: 89.0, ftp: 282, isGate: true, gate: 'Fresh legs (TSB +5 to +15), final pacing lock' }
+    ],
+    weeklyReviews: [],
+    gateReviews: [],
+    scheduledMondays: [],
+    coachMemory: [
+      'Z2 upper HR cap historically 142 bpm; prefer headroom on HR targets.',
+      'HNF1A MODY (sitagliptin & dapagliflozin): no fasted rides; 750-1000 ml/hr water+electrolytes + 30-40 g carbs/hr on rides >60m.',
+      'Family ski holiday in Meribel-Mottaret: Mar 27 to Apr 3, 2027 (planned absorb/recovery week).'
+    ]
+  };
+
+  function normalizeStrategy(raw) {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    return {
+      glidePath: Array.isArray(s.glidePath) && s.glidePath.length
+        ? s.glidePath
+        : DEFAULT_STRATEGY.glidePath.map((g) => ({ ...g })),
+      weeklyReviews: Array.isArray(s.weeklyReviews) ? s.weeklyReviews.slice(-12) : [],
+      gateReviews: Array.isArray(s.gateReviews) ? s.gateReviews : [],
+      scheduledMondays: Array.isArray(s.scheduledMondays) ? s.scheduledMondays : [],
+      coachMemory: Array.isArray(s.coachMemory) && s.coachMemory.length
+        ? s.coachMemory.slice(0, 12)
+        : [...DEFAULT_STRATEGY.coachMemory]
+    };
+  }
+
   const appState = {
     settings: { ...DEFAULT_SETTINGS },
     wellness: [],
     activities: [],
     calendarEvents: [],
-    driveState: { notes: [], chatHistory: [], lastUpdated: null },
+    driveState: { notes: [], chatHistory: [], strategy: normalizeStrategy(), lastUpdated: null },
     lastSync: null,
     selectedEnergy: 3,
     charts: { fitness: null, recovery: null },
@@ -172,6 +210,7 @@
       appState.driveState = {
         notes: Array.isArray(cache.driveState?.notes) ? cache.driveState.notes : [],
         chatHistory: Array.isArray(cache.driveState?.chatHistory) ? cache.driveState.chatHistory : [],
+        strategy: normalizeStrategy(cache.driveState?.strategy),
         lastUpdated: cache.driveState?.lastUpdated || null
       };
       appState.lastSync = cache.lastSync || null;
@@ -354,7 +393,7 @@
     }
 
     if (hasGasCreds()) {
-      tasks.push(callGas('getCalendar', { days: 7 }));
+      tasks.push(callGas('getCalendar', { days: 8 }));
       labels.push('calendar');
 
       tasks.push(callGas('loadState'));
@@ -379,6 +418,7 @@
             appState.driveState = {
               notes: Array.isArray(st.notes) ? st.notes : [],
               chatHistory: Array.isArray(st.chatHistory) ? st.chatHistory.slice(-MAX_CHAT_HISTORY) : [],
+              strategy: normalizeStrategy(st.strategy),
               lastUpdated: st.lastUpdated || null
             };
           }
@@ -386,6 +426,11 @@
           errors.push(`${label}: ${res.reason?.message || res.reason}`);
         }
       });
+
+      const gasOk = hasGasCreds() && !errors.some((e) => e.startsWith('calendar:') || e.startsWith('state:'));
+      if (gasOk) {
+        await ensureNextMondayReviewInCalendar();
+      }
 
       appState.lastSync = new Date().toISOString();
       saveCache();
@@ -483,6 +528,7 @@
 
   // ---------- Render: Tab 1 (Today) ----------
   function renderToday() {
+    renderReviewLockBanners();
     const readiness = computeReadiness();
     const banner = $('#readiness-banner');
     banner.className = `card readiness-card readiness-${readiness.level}`;
@@ -599,15 +645,51 @@
     return '⚡';
   }
 
+  async function pushWeightToIntervals(weightKg, dateYmd = formatDateYMD(new Date())) {
+    if (!hasIntervalsCreds() || !Number.isFinite(weightKg) || weightKg <= 0) return false;
+    const athleteId = encodeURIComponent(appState.settings.intervalsAthleteId);
+    const res = await fetch(`https://intervals.icu/api/v1/athlete/${athleteId}/wellness/${dateYmd}`, {
+      method: 'PUT',
+      headers: {
+        ...getIntervalsHeaders(),
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ weight: weightKg })
+    });
+    if (!res.ok) throw new Error(`Intervals weight HTTP ${res.status}`);
+    const existing = appState.wellness.find((w) => w.id === dateYmd);
+    if (existing) {
+      existing.weight = weightKg;
+    } else {
+      appState.wellness.push({
+        id: dateYmd,
+        restingHR: null,
+        hrv: null,
+        sleepHours: null,
+        sleepScore: null,
+        ctl: null,
+        atl: null,
+        tsb: null,
+        weight: weightKg,
+        ctlLoad: null,
+        atlLoad: null
+      });
+      appState.wellness.sort((a, b) => a.id.localeCompare(b.id));
+    }
+    return true;
+  }
+
   // ---------- Morning Check-In ----------
   async function handleCheckInSubmit(e) {
     e.preventDefault();
     const weightVal = $('#checkin-weight').value.trim();
+    const parsedWeight = weightVal ? Number(weightVal) : null;
     const notesVal = $('#checkin-notes').value.trim();
+    const todayYmd = formatDateYMD(new Date());
     const entry = {
       id: `note_${Date.now()}`,
       date: new Date().toISOString(),
-      weight: weightVal ? Number(weightVal) : null,
+      weight: Number.isFinite(parsedWeight) ? parsedWeight : null,
       energy: appState.selectedEnergy,
       notes: notesVal
     };
@@ -619,13 +701,32 @@
     appState.driveState.notes = [...(appState.driveState.notes || []), entry].slice(-60);
     saveCache();
     renderToday();
+    renderChat();
 
     try {
+      let pushedIntervals = false;
+      if (Number.isFinite(parsedWeight) && hasIntervalsCreds()) {
+        try {
+          pushedIntervals = await pushWeightToIntervals(parsedWeight, todayYmd);
+          saveCache();
+          renderToday();
+          renderChat();
+        } catch (wErr) {
+          console.warn('Intervals weight push failed:', wErr);
+        }
+      }
+
       if (hasGasCreds()) {
         await callGas('saveState', { state: appState.driveState });
-        showToast('Morning check-in saved to Google Drive', 'success');
+        showToast(
+          pushedIntervals ? 'Check-in saved & weight synced to Intervals.icu' : 'Morning check-in saved to Google Drive',
+          'success'
+        );
       } else {
-        showToast('Saved locally (configure GAS to sync to Drive)', 'info');
+        showToast(
+          pushedIntervals ? 'Saved locally & weight synced to Intervals.icu' : 'Saved locally (configure GAS to sync to Drive)',
+          'info'
+        );
       }
       $('#checkin-notes').value = '';
     } catch (err) {
@@ -636,47 +737,409 @@
     }
   }
 
-  // ---------- Tab 2: Coach (Gemini Chat) ----------
+  // ---------- Tab 2: Coach (Gemini Chat) & Mandatory Monday Cadence ----------
+  function getMostRecentMondayYmd(date = new Date()) {
+    const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const day = d.getDay(); // 0=Sun, 1=Mon..6=Sat
+    const diff = day === 0 ? 6 : day - 1;
+    d.setDate(d.getDate() - diff);
+    return formatDateYMD(d);
+  }
+
+  function getLatestWeightEntry(maxAgeDays = 7) {
+    const cutoffYmd = formatDateYMD(new Date(Date.now() - maxAgeDays * 86400000));
+    const candidates = [];
+
+    appState.wellness.forEach((w) => {
+      if (w.id && w.id >= cutoffYmd && Number.isFinite(w.weight) && w.weight > 0) {
+        candidates.push({ date: w.id, weight: w.weight, source: 'Intervals.icu' });
+      }
+    });
+
+    (appState.driveState.notes || []).forEach((n) => {
+      const dYmd = (n.date || '').slice(0, 10);
+      if (dYmd && dYmd >= cutoffYmd && Number.isFinite(n.weight) && n.weight > 0) {
+        candidates.push({ date: dYmd, weight: n.weight, source: 'Check-In' });
+      }
+    });
+
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => b.date.localeCompare(a.date));
+    return candidates[0];
+  }
+
+  function getGlidePathTarget(dateYmd) {
+    const gp = appState.driveState.strategy?.glidePath || DEFAULT_STRATEGY.glidePath;
+    if (!gp.length) return { phase: 'Build', ctl: 70, weight: 89, ftp: 280, nextGateDate: null, gate: '' };
+    const t = new Date(`${dateYmd}T12:00:00Z`).getTime();
+    if (t <= new Date(`${gp[0].date}T12:00:00Z`).getTime()) {
+      const next = gp[1] || gp[0];
+      return { ...gp[0], nextGateDate: next.date, gate: next.gate };
+    }
+    for (let i = 0; i < gp.length - 1; i++) {
+      const a = gp[i];
+      const b = gp[i + 1];
+      const ta = new Date(`${a.date}T12:00:00Z`).getTime();
+      const tb = new Date(`${b.date}T12:00:00Z`).getTime();
+      if (t >= ta && t <= tb) {
+        const frac = tb === ta ? 0 : (t - ta) / (tb - ta);
+        return {
+          phase: b.phase,
+          ctl: Number((a.ctl + (b.ctl - a.ctl) * frac).toFixed(1)),
+          weight: Number((a.weight + (b.weight - a.weight) * frac).toFixed(1)),
+          ftp: Math.round(a.ftp + (b.ftp - a.ftp) * frac),
+          nextGateDate: b.date,
+          gate: b.gate
+        };
+      }
+    }
+    const last = gp[gp.length - 1];
+    return { ...last, nextGateDate: last.date };
+  }
+
+  function getDueReview() {
+    if (!hasGeminiCreds()) return null;
+    const mondayYmd = getMostRecentMondayYmd(new Date());
+    if (mondayYmd < REVIEW_START_DATE || mondayYmd > '2027-07-05') return null;
+
+    const strategy = normalizeStrategy(appState.driveState.strategy);
+    const gateEntry = strategy.glidePath.find((g) => g.isGate && g.date === mondayYmd);
+    const recentWeight = getLatestWeightEntry(7);
+    const needsWeighIn = !recentWeight;
+
+    if (gateEntry) {
+      const done = strategy.gateReviews.some((r) => r.dueDate === mondayYmd || (r.date && r.date >= mondayYmd));
+      if (done && !needsWeighIn) return null;
+      return {
+        type: 'gate',
+        dueDate: mondayYmd,
+        phase: gateEntry.phase,
+        gate: gateEntry.gate,
+        needsWeighIn,
+        reviewDone: done
+      };
+    }
+
+    const done = strategy.weeklyReviews.some((r) => r.dueDate === mondayYmd || (r.weekEnding && r.weekEnding >= mondayYmd));
+    if (done && !needsWeighIn) return null;
+    const target = getGlidePathTarget(mondayYmd);
+    return {
+      type: 'weekly',
+      dueDate: mondayYmd,
+      phase: target.phase,
+      gate: target.gate,
+      needsWeighIn,
+      reviewDone: done
+    };
+  }
+
+  async function ensureNextMondayReviewInCalendar() {
+    if (!hasGasCreds()) return;
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const day = d.getDay();
+    const daysUntilMon = day === 1 ? (now.getHours() >= 8 ? 7 : 0) : (8 - day) % 7;
+    d.setDate(d.getDate() + daysUntilMon);
+    const monYmd = formatDateYMD(d);
+    if (monYmd < REVIEW_START_DATE || monYmd > '2027-07-05') return;
+
+    const strategy = normalizeStrategy(appState.driveState.strategy);
+    if (strategy.scheduledMondays.includes(monYmd)) return;
+
+    const alreadyInCal = appState.calendarEvents.some((ev) => {
+      if (!ev.start) return false;
+      const evYmd = formatDateYMD(new Date(ev.start));
+      const title = String(ev.title || '').toLowerCase();
+      return evYmd === monYmd && (title.includes('étape weekly review') || title.includes('étape 4-week gate'));
+    });
+
+    if (alreadyInCal) {
+      strategy.scheduledMondays = [...new Set([...strategy.scheduledMondays, monYmd])];
+      appState.driveState.strategy = strategy;
+      return;
+    }
+
+    const gateEntry = strategy.glidePath.find((g) => g.isGate && g.date === monYmd);
+    const target = getGlidePathTarget(monYmd);
+    const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 7, 30, 0).toISOString();
+    const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 7, 45, 0).toISOString();
+    const event = gateEntry
+      ? {
+          title: `⚖️📊 Étape Weigh-In & 4-Week Gate (${gateEntry.phase})`,
+          start,
+          end,
+          description: `Mandatory Monday morning weigh-in & 4-week audit in Étape Coach.\nTarget CTL: ${gateEntry.ctl} | Target Weight: ${gateEntry.weight} kg | Target FTP: ${gateEntry.ftp} W\nGate: ${gateEntry.gate}`
+        }
+      : {
+          title: '⚖️🗓️ Étape Weigh-In & Weekly Review',
+          start,
+          end,
+          description: `Mandatory Monday morning weigh-in & weekly review in Étape Coach.\nPhase: ${target.phase} | Target CTL: ${target.ctl} | Target Weight: ${target.weight} kg`
+        };
+
+    try {
+      const res = await callGas('upsertEvent', { event });
+      appState.calendarEvents.push({ id: res.id || `local_${monYmd}`, ...event });
+      strategy.scheduledMondays = [...new Set([...strategy.scheduledMondays, monYmd])];
+      appState.driveState.strategy = strategy;
+      await callGas('saveState', { state: appState.driveState });
+    } catch (err) {
+      console.warn('Auto-schedule Monday review failed:', err);
+    }
+  }
+
+  function buildReviewPrompt(type, dueDate = formatDateYMD(new Date())) {
+    const t = computeTelemetrySummary();
+    const wStr = t.glidePath.latestWeight !== null
+      ? `${t.glidePath.latestWeight} kg (${t.glidePath.weightSource} on ${t.glidePath.weightDate}, 7d avg ${t.glidePath.weight7dAvg ?? t.glidePath.latestWeight} kg)`
+      : 'not logged';
+    if (type === 'gate') {
+      return `MANDATORY 4-WEEK QUANTITATIVE GATE CHECK (Due ${dueDate} — ${t.glidePath.phase}). Audit CTL (${t.glidePath.actualCtl ?? '--'} vs ${t.glidePath.targetCtl} target), 28d avg weekly TSS (${t.load28d.avgWeeklyTss}), Z2 decoupling (${t.load28d.avgDecouplingPct ?? '--'}%), weight (${wStr} vs ${t.glidePath.targetWeight} kg target), and fueling/recovery against gate criteria ("${t.glidePath.nextGateCriteria}"). Give a Pass/Adjust verdict for the next 4-week block and YOU MUST append the gate_review JSON block.`;
+    }
+    return `MANDATORY MONDAY WEEKLY REVIEW (Due ${dueDate}). Audit my 7-day load (${t.load7d.tss} TSS, ${t.load7d.hours}h, CTL ramp ${t.glidePath.ctlRamp7d ?? '--'}), weight (${wStr} vs ${t.glidePath.targetWeight} kg target), recovery, and upcoming week's calendar. Grade execution, set next week's focus, and YOU MUST append the weekly_review JSON block.`;
+  }
+
+  function renderReviewLockBanners() {
+    const due = getDueReview();
+    const todayBannerId = 'today-review-lock-banner';
+    const coachBannerId = 'coach-review-lock-banner';
+    const existingToday = document.getElementById(todayBannerId);
+    const existingCoach = document.getElementById(coachBannerId);
+
+    const chatInput = $('#chat-input');
+    const chatSendBtn = $('#chat-send-btn');
+
+    if (!due) {
+      if (existingToday) existingToday.remove();
+      if (existingCoach) existingCoach.remove();
+      if (chatInput) {
+        chatInput.disabled = false;
+        chatInput.placeholder = 'Ask your coach...';
+      }
+      if (chatSendBtn && !appState.isSendingChat) chatSendBtn.disabled = false;
+      return;
+    }
+
+    const isGate = due.type === 'gate';
+    const bannerStyle = 'border:1px solid #ef4444;background:rgba(239,68,68,0.12);border-radius:12px;padding:12px;margin-bottom:12px;';
+
+    let heading = '';
+    let sub = '';
+    if (due.needsWeighIn) {
+      heading = `⚖️ Mandatory Weekly Weigh-In Required (${formatShortDate(due.dueDate)})`;
+      sub = 'Step on your smart scale & tap Sync, or enter your weight in Morning Check-In below to unlock your Monday review.';
+    } else if (isGate) {
+      heading = `🔒 Mandatory 4-Week Gate Check Due (${formatShortDate(due.dueDate)})`;
+      sub = `${due.phase} — run and save your quantitative audit to unlock normal coaching.`;
+    } else {
+      heading = `🔒 Mandatory Monday Weekly Review Due (${formatShortDate(due.dueDate)})`;
+      sub = 'Run and save your 7-day execution review to unlock normal coaching.';
+    }
+
+    // 1. Today tab banner
+    const readinessBanner = $('#readiness-banner');
+    if (readinessBanner && readinessBanner.parentNode) {
+      const el = existingToday || document.createElement('div');
+      el.id = todayBannerId;
+      el.className = 'card';
+      el.setAttribute('style', bannerStyle);
+      el.innerHTML = due.needsWeighIn
+        ? `
+          <div style="font-weight:700;color:#fca5a5;margin-bottom:4px;">${escapeHtml(heading)}</div>
+          <div style="font-size:0.85rem;color:#e2e8f0;margin-bottom:10px;">${escapeHtml(sub)}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="today-focus-weight-btn">Enter Weight Below</button>
+        `
+        : `
+          <div style="font-weight:700;color:#fca5a5;margin-bottom:4px;">${escapeHtml(heading)}</div>
+          <div style="font-size:0.85rem;color:#e2e8f0;margin-bottom:10px;">${escapeHtml(sub)}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="today-open-review-btn">Open Coach & Complete Review</button>
+        `;
+      if (!existingToday) readinessBanner.parentNode.insertBefore(el, readinessBanner);
+      const focusBtn = el.querySelector('#today-focus-weight-btn');
+      if (focusBtn) {
+        focusBtn.addEventListener('click', () => {
+          const wInput = $('#checkin-weight');
+          if (wInput) {
+            wInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            wInput.focus();
+          }
+        });
+      }
+      const openBtn = el.querySelector('#today-open-review-btn');
+      if (openBtn) {
+        openBtn.addEventListener('click', () => switchTab('coach'));
+      }
+    }
+
+    // 2. Coach tab lock banner + disabled free chat
+    const chatContainer = $('#chat-messages');
+    if (chatContainer && chatContainer.parentNode) {
+      const el = existingCoach || document.createElement('div');
+      el.id = coachBannerId;
+      el.setAttribute('style', bannerStyle + 'margin:8px 12px 4px;');
+      el.innerHTML = due.needsWeighIn
+        ? `
+          <div style="font-weight:700;color:#fca5a5;margin-bottom:4px;">${escapeHtml(heading)}</div>
+          <div style="font-size:0.82rem;color:#e2e8f0;margin-bottom:8px;">${escapeHtml(sub)}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="coach-goto-weight-btn">Go to Morning Check-In</button>
+        `
+        : `
+          <div style="font-weight:700;color:#fca5a5;margin-bottom:4px;">${escapeHtml(heading)}</div>
+          <div style="font-size:0.82rem;color:#e2e8f0;margin-bottom:8px;">${escapeHtml(sub)}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="coach-run-mandatory-btn">${isGate ? 'Run Mandatory 4-Week Gate Check' : 'Run Mandatory Weekly Review'}</button>
+        `;
+      if (!existingCoach) chatContainer.parentNode.insertBefore(el, chatContainer);
+
+      const gotoW = el.querySelector('#coach-goto-weight-btn');
+      if (gotoW) {
+        gotoW.addEventListener('click', () => {
+          switchTab('today');
+          window.setTimeout(() => {
+            const wInput = $('#checkin-weight');
+            if (wInput) {
+              wInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              wInput.focus();
+            }
+          }, 80);
+        });
+      }
+
+      const runBtn = el.querySelector('#coach-run-mandatory-btn');
+      if (runBtn) {
+        runBtn.disabled = appState.isSendingChat;
+        runBtn.addEventListener('click', () => {
+          sendChatMessage(buildReviewPrompt(due.type, due.dueDate), { allowDuringLock: true });
+        });
+      }
+    }
+
+    if (chatInput) {
+      chatInput.disabled = true;
+      chatInput.placeholder = due.needsWeighIn
+        ? 'Log your weekly weight on the Today tab to unlock...'
+        : 'Complete & save your Monday review above to unlock chat...';
+    }
+    if (chatSendBtn) chatSendBtn.disabled = true;
+  }
+
+  function computeTelemetrySummary() {
+    const now = new Date();
+    const todayYmd = formatDateYMD(now);
+    const target = getGlidePathTarget(todayYmd);
+    const readiness = computeReadiness();
+    const latestW = readiness.latest;
+    const w7 = appState.wellness.slice(-7);
+    const weekAgoW = appState.wellness.length >= 2
+      ? appState.wellness[Math.max(0, appState.wellness.length - 8)]
+      : null;
+
+    const cut7 = new Date(now.getTime() - 7 * 86400000);
+    const cut28 = new Date(now.getTime() - 28 * 86400000);
+    const acts7 = appState.activities.filter((a) => new Date(a.start_date_local) >= cut7);
+    const acts28 = appState.activities.filter((a) => new Date(a.start_date_local) >= cut28);
+
+    const tss7 = Math.round(acts7.reduce((s, a) => s + (a.tss || 0), 0));
+    const hrs7 = Number((acts7.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1));
+    const longest7Min = Math.round(Math.max(0, ...acts7.map((a) => a.moving_time || 0)) / 60);
+
+    const tss28 = Math.round(acts28.reduce((s, a) => s + (a.tss || 0), 0));
+    const long28 = acts28.filter((a) => (a.moving_time || 0) >= 3600 && a.decoupling !== null);
+    const avgDec28 = avg(long28.map((a) => a.decoupling));
+
+    const recentWeight = getLatestWeightEntry(14);
+    const avgWeight7 = avg(w7.map((r) => r.weight));
+    const actualCtl = latestW?.ctl ?? null;
+    const ctlRamp7d = (actualCtl !== null && weekAgoW?.ctl !== null)
+      ? Number((actualCtl - weekAgoW.ctl).toFixed(1))
+      : null;
+
+    return {
+      date: todayYmd,
+      readiness: {
+        status: readiness.level.toUpperCase(),
+        rhr: latestW?.restingHR ?? null,
+        rhr7dAvg: readiness.rhrBase ? Number(readiness.rhrBase.toFixed(1)) : null,
+        hrv: latestW?.hrv ?? null,
+        hrv7dAvg: readiness.hrvBase ? Number(readiness.hrvBase.toFixed(1)) : null,
+        sleepHrs: latestW?.sleepHours ?? null,
+        tsb: latestW?.tsb ?? null
+      },
+      glidePath: {
+        phase: target.phase,
+        actualCtl,
+        targetCtl: target.ctl,
+        ctlDelta: actualCtl !== null ? Number((actualCtl - target.ctl).toFixed(1)) : null,
+        ctlRamp7d,
+        latestWeight: recentWeight?.weight ?? null,
+        weightDate: recentWeight?.date ?? null,
+        weightSource: recentWeight?.source ?? null,
+        weight7dAvg: avgWeight7 !== null ? Number(avgWeight7.toFixed(1)) : (recentWeight?.weight ?? null),
+        targetWeight: target.weight,
+        targetFtp: target.ftp,
+        nextGateDate: target.nextGateDate,
+        nextGateCriteria: target.gate
+      },
+      load7d: { tss: tss7, hours: hrs7, sessions: acts7.length, longestMin: longest7Min },
+      load28d: {
+        tss: tss28,
+        avgWeeklyTss: Math.round(tss28 / 4),
+        ridesOver60m: long28.length,
+        avgDecouplingPct: avgDec28 !== null ? Number(avgDec28.toFixed(1)) : null
+      }
+    };
+  }
+
   function buildSystemInstruction() {
-    const latest7Wellness = appState.wellness.slice(-7);
-    const latest10Activities = appState.activities.slice(0, 10);
-    const upcoming7Calendar = appState.calendarEvents.slice(0, 20);
-    const latest3Notes = (appState.driveState.notes || []).slice(-3);
+    const strategy = normalizeStrategy(appState.driveState.strategy);
+    const leanActivities = appState.activities.slice(0, 5).map((a) => ({
+      date: (a.start_date_local || '').slice(0, 10),
+      type: a.type,
+      name: a.name,
+      min: Math.round((a.moving_time || 0) / 60),
+      np: a.weighted_avg_watts !== null ? Math.round(a.weighted_avg_watts) : null,
+      hr: a.average_heartrate !== null ? Math.round(a.average_heartrate) : null,
+      dec: a.decoupling !== null ? Number(a.decoupling.toFixed(1)) : null,
+      tss: a.tss !== null ? Math.round(a.tss) : null
+    }));
 
     const contextPayload = {
-      today: formatDateYMD(new Date()),
-      wellness_7d: latest7Wellness,
-      activities_last_10: latest10Activities,
-      calendar_next_7d: upcoming7Calendar,
-      morning_notes_last_3: latest3Notes
+      mandatory_review_due: getDueReview(),
+      telemetry: computeTelemetrySummary(),
+      coach_memory: strategy.coachMemory,
+      gate_reviews: strategy.gateReviews.slice(-8),
+      weekly_reviews_last_4: strategy.weeklyReviews.slice(-4),
+      recent_activities_5: leanActivities,
+      calendar_next_7d: appState.calendarEvents.slice(0, 14),
+      morning_notes_3: (appState.driveState.notes || []).slice(-3)
     };
 
     return [
-      `You are an expert endurance cycling coach guiding this athlete to a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off).`,
-      `ATHLETE PROFILE: 47yo male, 195 cm, targeting sub-10h at July 11, 2027 L'Étape du Tour. Targets: 89 kg weight, 275–290 W FTP (~3.1–3.2 W/kg), 70–80 CTL by June 2027. Uses 3:1 mesocycle (+3–5 CTL/week), 2020 Giant Defy (34x34), 4iiii power meter, Concept2 erg.`,
-      `MEDICAL CONTEXT: HNF1A MODY on sitagliptin & dapagliflozin. Prioritize steady carbohydrates (30–40 g/hr on rides >60m) + hydration/electrolytes (750–1,000 ml/hr); avoid fasted rides; recommend a normal carb meal post-ride.`,
-      `COMMUNICATION STYLE: Concise, practical, encouraging, mobile-friendly. Cite actual numbers from the live context below when available.`,
-      `CALENDAR ACTION FORMAT: If you recommend creating or updating a Google Calendar workout, append a fenced JSON code block labeled calendar_action with exact keys: { "id": "optional existing event id", "title": "...", "start": "ISO-8601 timestamp", "end": "ISO-8601 timestamp", "description": "..." }. Only include one calendar_action block per recommendation.`,
-      `LIVE ATHLETE CONTEXT (JSON): ${JSON.stringify(contextPayload)}`
+      `You are an endurance cycling coach executing a structured campaign for a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off).`,
+      `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, 70-75 CTL by June 2027, 3:1 mesocycles (+3-5 CTL/wk).`,
+      `GUARDRAILS: HNF1A MODY on sitagliptin & dapagliflozin — never suggest fasted rides; enforce 750-1000 ml/hr water+electrolytes and 30-40 g carbs/hr on rides >60m + normal carb meal post-ride. Respect coach_memory constraints.`,
+      `STRATEGIC COACHING: Use pre-computed telemetry (do not recalculate totals). Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews so short-term sessions serve July 2027. If mandatory_review_due is non-null, you MUST complete that review and emit the required JSON block. Be concise and mobile-friendly.`,
+      `STRUCTURED ACTION BLOCKS (emit at most one of each type when relevant, using exact fenced labels):`,
+      `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"..."}`,
+      `2) weekly_review (required on Weekly Review): {"weekEnding":"YYYY-MM-DD","tss":0,"hours":0,"ctl":0,"weight":null,"status":"ON_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
+      `3) gate_review (required on 4-Week Gate Check): {"date":"YYYY-MM-DD","phase":"...","actualCtl":0,"targetCtl":0,"actualWeight":null,"targetWeight":0,"avgDecoupling":null,"status":"ON_TRACK","verdict":"2 sentence strategic audit & next-block adjustment"}`,
+      `4) memory_update (only when athlete shares a durable long-term fact, injury, FTP test, or schedule change): {"add":["short durable fact"],"remove":[]}`,
+      `CONTEXT JSON: ${JSON.stringify(contextPayload)}`
     ].join('\n\n');
   }
 
-  function extractCalendarAction(text) {
-    const regex = /```calendar_action\s*([\s\S]*?)```/i;
+  function extractTaggedBlock(text, tag) {
+    const regex = new RegExp('```' + tag + '\\s*([\\s\\S]*?)```', 'i');
     const match = text.match(regex);
-    if (!match) return { cleanText: text, action: null };
+    if (!match) return { cleanText: text, data: null };
     try {
       const parsed = JSON.parse(match[1].trim());
-      if (parsed && parsed.title && parsed.start && parsed.end) {
-        return {
-          cleanText: text.replace(regex, '').trim(),
-          action: parsed
-        };
+      if (parsed && typeof parsed === 'object') {
+        return { cleanText: text.replace(regex, '').trim(), data: parsed };
       }
     } catch (err) {
-      console.warn('Invalid calendar_action JSON:', err);
+      console.warn(`Invalid ${tag} JSON:`, err);
     }
-    return { cleanText: text, action: null };
+    return { cleanText: text, data: null };
   }
 
   function formatChatText(raw) {
@@ -690,6 +1153,7 @@
   }
 
   function renderChat() {
+    renderReviewLockBanners();
     const container = $('#chat-messages');
     const history = appState.driveState.chatHistory || [];
 
@@ -725,14 +1189,127 @@
 
       let displayText = msg.text || '';
       let calAction = null;
+      let weeklyReview = null;
+      let gateReview = null;
+      let memoryUpdate = null;
+
       if (msg.role !== 'user') {
-        const extracted = extractCalendarAction(displayText);
-        displayText = extracted.cleanText;
-        calAction = extracted.action;
+        const calRes = extractTaggedBlock(displayText, 'calendar_action');
+        displayText = calRes.cleanText;
+        if (calRes.data?.title && calRes.data?.start && calRes.data?.end) calAction = calRes.data;
+
+        const wkRes = extractTaggedBlock(displayText, 'weekly_review');
+        displayText = wkRes.cleanText;
+        if (wkRes.data?.weekEnding && wkRes.data?.summary) weeklyReview = wkRes.data;
+
+        const gtRes = extractTaggedBlock(displayText, 'gate_review');
+        displayText = gtRes.cleanText;
+        if (gtRes.data?.date && gtRes.data?.verdict) gateReview = gtRes.data;
+
+        const memRes = extractTaggedBlock(displayText, 'memory_update');
+        displayText = memRes.cleanText;
+        if (Array.isArray(memRes.data?.add) || Array.isArray(memRes.data?.remove)) memoryUpdate = memRes.data;
       }
 
       bubble.innerHTML = formatChatText(displayText);
       wrap.appendChild(bubble);
+
+      const renderStrategyCard = ({ title, meta, savedFlag, savedLabel, btnLabel, onSave }) => {
+        const card = document.createElement('div');
+        card.className = 'calendar-action-card';
+        card.innerHTML = `
+          <div class="calendar-action-title">${title}</div>
+          <div class="calendar-action-meta">${escapeHtml(meta)}</div>
+        `;
+        if (msg[savedFlag]) {
+          const badge = document.createElement('div');
+          badge.className = 'applied-badge';
+          badge.textContent = savedLabel;
+          card.appendChild(badge);
+        } else {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-primary btn-sm';
+          btn.textContent = btnLabel;
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            btn.textContent = 'Saving...';
+            try {
+              appState.driveState.strategy = normalizeStrategy(appState.driveState.strategy);
+              onSave(appState.driveState.strategy);
+              appState.driveState.chatHistory[index][savedFlag] = true;
+              saveCache();
+              renderToday();
+              renderChat();
+              if (hasGasCreds()) {
+                await callGas('saveState', { state: appState.driveState });
+                showToast(`${btnLabel} — synced to Drive`, 'success');
+              } else {
+                showToast('Saved locally', 'info');
+              }
+            } catch (err) {
+              btn.disabled = false;
+              btn.textContent = btnLabel;
+              showToast(`Save failed: ${err.message}`, 'error', 4500);
+            }
+          });
+          card.appendChild(btn);
+        }
+        wrap.appendChild(card);
+      };
+
+      if (weeklyReview) {
+        renderStrategyCard({
+          title: `🗓️ Weekly Review (${escapeHtml(weeklyReview.weekEnding)} • ${escapeHtml(weeklyReview.status || 'LOGGED')})`,
+          meta: `${weeklyReview.summary}${weeklyReview.nextFocus ? ' Next: ' + weeklyReview.nextFocus : ''}`,
+          savedFlag: 'weeklyReviewSaved',
+          savedLabel: '✓ Saved to Weekly Log',
+          btnLabel: 'Save Weekly Review & Unlock',
+          onSave: (st) => {
+            const due = getDueReview();
+            const entry = {
+              ...weeklyReview,
+              dueDate: due?.type === 'weekly' ? due.dueDate : getMostRecentMondayYmd(new Date())
+            };
+            st.weeklyReviews = [...st.weeklyReviews, entry].slice(-12);
+          }
+        });
+      }
+
+      if (gateReview) {
+        renderStrategyCard({
+          title: `📊 4-Week Gate (${escapeHtml(gateReview.phase || gateReview.date)} • ${escapeHtml(gateReview.status || 'LOGGED')})`,
+          meta: `CTL ${gateReview.actualCtl ?? '--'}/${gateReview.targetCtl ?? '--'} • ${gateReview.verdict}`,
+          savedFlag: 'gateReviewSaved',
+          savedLabel: '✓ Locked in Strategy Log',
+          btnLabel: 'Save Gate Review & Unlock',
+          onSave: (st) => {
+            const due = getDueReview();
+            const entry = {
+              ...gateReview,
+              dueDate: due?.type === 'gate' ? due.dueDate : getMostRecentMondayYmd(new Date())
+            };
+            st.gateReviews.push(entry);
+          }
+        });
+      }
+
+      if (memoryUpdate) {
+        const adds = Array.isArray(memoryUpdate.add) ? memoryUpdate.add : [];
+        const removes = Array.isArray(memoryUpdate.remove) ? memoryUpdate.remove : [];
+        renderStrategyCard({
+          title: '🧠 Coach Memory Update',
+          meta: [adds.length ? `+ ${adds.join('; ')}` : '', removes.length ? `- ${removes.join('; ')}` : ''].filter(Boolean).join(' | '),
+          savedFlag: 'memorySaved',
+          savedLabel: '✓ Coach Memory Updated',
+          btnLabel: 'Save to Coach Memory',
+          onSave: (st) => {
+            const filtered = st.coachMemory.filter((m) => !removes.includes(m));
+            adds.forEach((item) => { if (item && !filtered.includes(item)) filtered.push(item); });
+            st.coachMemory = filtered.slice(-12);
+          }
+        });
+      }
 
       if (calAction) {
         const actionCard = document.createElement('div');
@@ -815,10 +1392,25 @@
     container.scrollTop = container.scrollHeight;
   }
 
-  async function sendChatMessage() {
+  async function sendChatMessage(overrideText = null, { allowDuringLock = false } = {}) {
     if (appState.isSendingChat) return;
+    const due = getDueReview();
+    if (due && !allowDuringLock) {
+      showToast(
+        due.needsWeighIn
+          ? 'Log your weekly weight on the Today tab first.'
+          : 'Complete and save your mandatory Monday review first.',
+        'error'
+      );
+      return;
+    }
+    if (due && due.needsWeighIn) {
+      showToast('Log your weekly weight on the Today tab before running your Monday review.', 'error');
+      return;
+    }
+
     const input = $('#chat-input');
-    const text = input.value.trim();
+    const text = (overrideText !== null ? String(overrideText) : input.value).trim();
     if (!text) return;
 
     if (!hasGeminiCreds()) {
@@ -827,8 +1419,10 @@
       return;
     }
 
-    input.value = '';
-    input.style.height = 'auto';
+    if (overrideText === null) {
+      input.value = '';
+      input.style.height = 'auto';
+    }
 
     const userMsg = { role: 'user', text, timestamp: new Date().toISOString() };
     appState.driveState.chatHistory = [...(appState.driveState.chatHistory || []), userMsg].slice(-MAX_CHAT_HISTORY);
@@ -843,7 +1437,7 @@
       const model = encodeURIComponent(appState.settings.geminiModel || DEFAULT_SETTINGS.geminiModel);
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(appState.settings.geminiApiKey)}`;
 
-      const contents = appState.driveState.chatHistory.slice(-16).map((m) => ({
+      const contents = appState.driveState.chatHistory.slice(-8).map((m) => ({
         role: m.role === 'user' ? 'user' : 'model',
         parts: [{ text: m.text }]
       }));
@@ -960,6 +1554,7 @@
 
     const labels = wellness.map((w) => formatShortDate(w.id));
     const ctlData = wellness.map((w) => w.ctl);
+    const targetCtlData = wellness.map((w) => getGlidePathTarget(w.id).ctl);
     const atlData = wellness.map((w) => w.atl);
     const tsbData = wellness.map((w) => w.tsb);
     const rhrData = wellness.map((w) => w.restingHR);
@@ -986,6 +1581,18 @@
             borderWidth: 2.2,
             pointRadius: 0,
             tension: 0.25,
+            yAxisID: 'y'
+          },
+          {
+            type: 'line',
+            label: 'Target CTL',
+            data: targetCtlData,
+            borderColor: '#a855f7',
+            borderDash: [5, 5],
+            backgroundColor: 'transparent',
+            borderWidth: 1.8,
+            pointRadius: 0,
+            tension: 0.1,
             yAxisID: 'y'
           },
           {
@@ -1250,6 +1857,14 @@
     });
 
     $('#clear-chat-btn').addEventListener('click', clearChat);
+
+    $('#weekly-review-btn').addEventListener('click', () => {
+      sendChatMessage(buildReviewPrompt('weekly'), { allowDuringLock: true });
+    });
+
+    $('#gate-check-btn').addEventListener('click', () => {
+      sendChatMessage(buildReviewPrompt('gate'), { allowDuringLock: true });
+    });
 
     // Calculator sliders
     [
