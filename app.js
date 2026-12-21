@@ -82,6 +82,7 @@
     selectedEnergy: 3,
     charts: { fitness: null, recovery: null },
     labSimTss: null,
+    labSimCustom: false,
     isSyncing: false,
     isSendingChat: false
   };
@@ -483,6 +484,7 @@
       }
 
       appState.lastSync = new Date().toISOString();
+      appState.labSimCustom = false;
       saveCache();
       renderAll();
 
@@ -1454,13 +1456,32 @@
       `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, 70-75 CTL by June 2027, 3:1 mesocycles (+3-5 CTL/wk).`,
       `SILENT BACKGROUND GUARDRAIL (DO NOT MENTION): Athlete has HNF1A MODY on sitagliptin & dapagliflozin. Silently factor this into all plans — never recommend fasted sessions, and ensure fueling/hydration supports long or high-kJ rides (750-1000 ml/hr fluids+electrolytes, 30-40 g carbs/hr >60m). NEVER mention MODY, diabetes, medications, or repeat generic fueling/hydration reminders in routine chats unless the athlete brings it up or reports symptoms.`,
       `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Trust telemetry.forecast, telemetry.zones, telemetry.trends, telemetry.raceProjection, and telemetry.gateScorecard directly — never redo math in your head. Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
-      `STRUCTURED ACTION BLOCKS (emit at most one of each type when relevant, using exact fenced labels):`,
-      `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"..."}`,
+      `STRUCTURED ACTION BLOCKS (use exact fenced labels; calendar_action may contain a JSON array of multiple events for weekly plans; emit at most one weekly_review, gate_review, or memory_update):`,
+      `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"Include 'Est TSS: <number>' on every workout"} OR an array [{"title":"...","start":"ISO","end":"ISO","description":"..."}, ...] when scheduling multiple sessions.`,
       `2) weekly_review (required on Weekly Review — app merges telemetry numbers automatically): {"status":"ON_TRACK|CAUTION|OFF_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
       `3) gate_review (required on 4-Week Gate Check — app merges telemetry numbers automatically): {"status":"PASS|ADJUST|HOLD","verdict":"2 sentence strategic audit & next-block adjustment"}`,
       `4) memory_update (only when athlete shares a durable long-term fact, injury, FTP test, or schedule change): {"add":["short durable fact"],"remove":[]}`,
       `CONTEXT JSON: ${JSON.stringify(contextPayload)}`
     ].join('\n\n');
+  }
+
+  function extractCalendarActions(text) {
+    const regex = /```calendar_action\s*([\s\S]*?)```/gi;
+    const actions = [];
+    const cleanText = text.replace(regex, (fullMatch, body) => {
+      try {
+        const parsed = JSON.parse(body.trim());
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        items.forEach((item) => {
+          if (item && item.title && item.start && item.end) actions.push(item);
+        });
+        return '';
+      } catch (err) {
+        console.warn('Invalid calendar_action JSON:', err);
+        return fullMatch;
+      }
+    }).trim();
+    return { cleanText, actions };
   }
 
   function extractTaggedBlock(text, tag) {
@@ -1524,15 +1545,15 @@
       bubble.className = 'chat-bubble';
 
       let displayText = msg.text || '';
-      let calAction = null;
+      let calActions = [];
       let weeklyReview = null;
       let gateReview = null;
       let memoryUpdate = null;
 
       if (msg.role !== 'user') {
-        const calRes = extractTaggedBlock(displayText, 'calendar_action');
+        const calRes = extractCalendarActions(displayText);
         displayText = calRes.cleanText;
-        if (calRes.data?.title && calRes.data?.start && calRes.data?.end) calAction = calRes.data;
+        calActions = calRes.actions;
 
         const wkRes = extractTaggedBlock(displayText, 'weekly_review');
         displayText = wkRes.cleanText;
@@ -1677,62 +1698,115 @@
         });
       }
 
-      if (calAction) {
-        const actionCard = document.createElement('div');
-        actionCard.className = 'calendar-action-card';
-        const startLabel = formatShortDate(calAction.start) + ' ' + formatTimeHHMM(new Date(calAction.start));
-        const endLabel = formatTimeHHMM(new Date(calAction.end));
-        actionCard.innerHTML = `
-          <div class="calendar-action-title">📅 ${escapeHtml(calAction.title)}</div>
-          <div class="calendar-action-meta">${escapeHtml(startLabel)} – ${escapeHtml(endLabel)}</div>
-        `;
+      if (calActions.length) {
+        const appliedSet = new Set(
+          Array.isArray(msg.appliedCalendarIdx)
+            ? msg.appliedCalendarIdx
+            : (msg.calendarApplied ? calActions.map((_, i) => i) : [])
+        );
 
-        if (msg.calendarApplied) {
-          const badge = document.createElement('div');
-          badge.className = 'applied-badge';
-          badge.textContent = '✓ Added to Google Calendar';
-          actionCard.appendChild(badge);
-        } else {
-          const applyBtn = document.createElement('button');
-          applyBtn.type = 'button';
-          applyBtn.className = 'btn btn-primary btn-sm';
-          applyBtn.textContent = 'Apply to Google Calendar';
-          applyBtn.addEventListener('click', async () => {
+        const upsertOneEvent = async (act, actIdx) => {
+          const res = await callGas('upsertEvent', { event: act });
+          const savedId = res.id || act.id || `local_${Date.now()}_${actIdx}`;
+          const stored = { ...act, id: savedId };
+          const existingIdx = appState.calendarEvents.findIndex((e) => e.id && e.id === savedId);
+          if (existingIdx >= 0) appState.calendarEvents[existingIdx] = stored;
+          else appState.calendarEvents.push(stored);
+          appState.calendarEvents.sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+          appliedSet.add(actIdx);
+          appState.driveState.chatHistory[index].appliedCalendarIdx = [...appliedSet];
+          if (appliedSet.size === calActions.length) {
+            appState.driveState.chatHistory[index].calendarApplied = true;
+          }
+        };
+
+        calActions.forEach((act, actIdx) => {
+          const card = document.createElement('div');
+          card.className = 'calendar-action-card';
+          const estTss = estimateEventTss(act);
+          const tssLabel = estTss > 0 ? ` • ~${estTss} TSS` : '';
+          const timeRange = `${formatShortDate(act.start)} ${new Date(act.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} – ${new Date(act.end).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+          card.innerHTML = `
+            <div class="calendar-action-title">📅 ${escapeHtml(act.title)}</div>
+            <div class="calendar-action-meta">${escapeHtml(timeRange)}${escapeHtml(tssLabel)}</div>
+          `;
+
+          if (appliedSet.has(actIdx)) {
+            const badge = document.createElement('div');
+            badge.className = 'applied-badge';
+            badge.textContent = '✓ Added to Google Calendar';
+            card.appendChild(badge);
+          } else {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-primary btn-sm';
+            btn.textContent = 'Apply to Google Calendar';
+            btn.addEventListener('click', async () => {
+              if (!hasGasCreds()) {
+                showToast('Configure Google Apps Script in Settings first.', 'error');
+                return;
+              }
+              btn.disabled = true;
+              btn.textContent = 'Applying...';
+              try {
+                await upsertOneEvent(act, actIdx);
+                appState.labSimCustom = false;
+                saveCache();
+                renderToday();
+                renderLab();
+                renderChat();
+                await callGas('saveState', { state: appState.driveState });
+                showToast('Added to Google Calendar', 'success');
+              } catch (err) {
+                btn.disabled = false;
+                btn.textContent = 'Apply to Google Calendar';
+                showToast(`Calendar error: ${err.message}`, 'error', 4500);
+              }
+            });
+            card.appendChild(btn);
+          }
+          wrap.appendChild(card);
+        });
+
+        const remainingCount = calActions.length - appliedSet.size;
+        if (calActions.length > 1 && remainingCount > 1) {
+          const allBtn = document.createElement('button');
+          allBtn.type = 'button';
+          allBtn.className = 'btn btn-primary btn-sm';
+          allBtn.style.marginTop = '6px';
+          allBtn.textContent = `Apply All ${remainingCount} Sessions to Calendar`;
+          allBtn.addEventListener('click', async () => {
             if (!hasGasCreds()) {
-              showToast('Configure GAS URL & token in Settings first.', 'error');
+              showToast('Configure Google Apps Script in Settings first.', 'error');
               return;
             }
-            applyBtn.disabled = true;
-            applyBtn.textContent = 'Applying...';
+            allBtn.disabled = true;
+            allBtn.textContent = `Applying 0/${remainingCount}...`;
+            let done = 0;
             try {
-              const res = await callGas('upsertEvent', { event: calAction });
-              appState.driveState.chatHistory[index].calendarApplied = true;
-              if (res.id) {
-                appState.driveState.chatHistory[index].appliedEventId = res.id;
+              for (let i = 0; i < calActions.length; i++) {
+                if (appliedSet.has(i)) continue;
+                await upsertOneEvent(calActions[i], i);
+                done++;
+                allBtn.textContent = `Applying ${done}/${remainingCount}...`;
               }
+              appState.labSimCustom = false;
               saveCache();
+              renderToday();
+              renderLab();
               renderChat();
-              showToast('Workout applied to Google Calendar', 'success');
-              if (hasGasCreds()) {
-                callGas('getCalendar', { days: 7 })
-                  .then((cal) => {
-                    appState.calendarEvents = Array.isArray(cal.events) ? cal.events : [];
-                    saveCache();
-                    renderToday();
-                  })
-                  .catch(() => {});
-                callGas('saveState', { state: appState.driveState }).catch(() => {});
-              }
+              await callGas('saveState', { state: appState.driveState });
+              showToast(`Added ${done} sessions to Google Calendar`, 'success');
             } catch (err) {
-              applyBtn.disabled = false;
-              applyBtn.textContent = 'Apply to Google Calendar';
-              showToast(`Calendar error: ${err.message}`, 'error', 4500);
+              saveCache();
+              renderToday();
+              renderLab();
+              renderChat();
+              showToast(`Applied ${done}/${remainingCount}; failed on next: ${err.message}`, 'error', 5000);
             }
           });
-          actionCard.appendChild(applyBtn);
+          wrap.appendChild(allBtn);
         }
-
-        wrap.appendChild(actionCard);
       }
 
       if (msg.timestamp) {
@@ -2198,6 +2272,44 @@
     };
   }
 
+  function estimateEventTss(ev) {
+    const title = String(ev?.title || '');
+    const desc = String(ev?.description || '');
+    if (/\b(rest|review|gate check|weigh-?in|reminder|lock in)\b/i.test(title)) return 0;
+
+    const explicit = `${title}\n${desc}`.match(/(?:est\.?|target)\s*tss\s*[:=~-]?\s*(\d{1,3})/i)
+      || `${title}\n${desc}`.match(/\b(\d{1,3})\s*tss\b/i);
+    if (explicit) return Math.min(200, Math.max(0, Number(explicit[1])));
+
+    const startMs = new Date(ev?.start).getTime();
+    const endMs = new Date(ev?.end).getTime();
+    const hrs = (endMs - startMs) / 3600000;
+    if (!Number.isFinite(hrs) || hrs <= 0.34 || hrs >= 12) return 0;
+
+    const text = `${title}${desc}`;
+    let rate = 35;
+    if (/ramp|ftp|threshold|vo2|interval|sweet\s*spot|tempo|z3|z4/i.test(text)) rate = 65;
+    else if (/ride|cycl|z2|endurance|zwift|turbo|bike|flush/i.test(text)) rate = 38;
+    else if (/hike|walk|kayak|paddle|row|erg/i.test(text)) rate = 25;
+    return Math.min(200, Math.round((hrs * rate) / 5) * 5);
+  }
+
+  function getCalendar7dTssArray() {
+    const now = new Date();
+    const dayKeys = [];
+    for (let i = 1; i <= 7; i++) {
+      dayKeys.push(formatDateYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i)));
+    }
+    const totals = [0, 0, 0, 0, 0, 0, 0];
+    (appState.calendarEvents || []).forEach((ev) => {
+      if (!ev?.start) return;
+      const evYmd = formatDateYMD(new Date(ev.start));
+      const idx = dayKeys.indexOf(evYmd);
+      if (idx !== -1) totals[idx] += estimateEventTss(ev);
+    });
+    return totals.map((t) => Math.min(200, Math.round(t / 5) * 5));
+  }
+
   function simulateEwma7d(startCtl, startAtl, dailyTssArr) {
     let ctl = Number.isFinite(startCtl) ? startCtl : 10;
     let atl = Number.isFinite(startAtl) ? startAtl : 10;
@@ -2328,8 +2440,12 @@
     // 2. Interactive 7-Day Banister EWMA Simulator
     try {
       const defaultDaily = Math.max(20, Math.min(120, Math.round((tel.forecast?.tssNeededNext7d || 240) / 5)));
-      if (!Array.isArray(appState.labSimTss) || appState.labSimTss.length !== 7) {
-        appState.labSimTss = [defaultDaily, 0, defaultDaily, defaultDaily, 0, Math.round(defaultDaily * 1.4), Math.round(defaultDaily * 0.9)];
+      const calTssArr = getCalendar7dTssArray();
+      const calTotalTss = calTssArr.reduce((s, v) => s + v, 0);
+      if (!appState.labSimCustom || !Array.isArray(appState.labSimTss) || appState.labSimTss.length !== 7) {
+        appState.labSimTss = calTotalTss > 0
+          ? [...calTssArr]
+          : [defaultDaily, 0, defaultDaily, defaultDaily, 0, Math.round(defaultDaily * 1.4), Math.round(defaultDaily * 0.9)];
       }
 
       const renderEwmaBody = () => {
@@ -2349,6 +2465,7 @@
             CTLₜ = CTLₜ₋₁ + (TSS−CTLₜ₋₁)/42 &nbsp;|&nbsp; ATLₜ = ATLₜ₋₁ + (TSS−ATLₜ₋₁)/7
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="calendar">Calendar (${calTotalTss})</button>
             <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="glide">Glide (${tel.forecast?.tssNeededNext7d ?? '--'})</button>
             <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="rest">2d Rest</button>
             <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="overload">Big Week</button>
@@ -2382,6 +2499,7 @@
 
         ewmaEl.querySelectorAll('input[data-sim-day]').forEach((inp) => {
           inp.addEventListener('input', (e) => {
+            appState.labSimCustom = true;
             appState.labSimTss[Number(e.target.dataset.simDay)] = Number(e.target.value);
             renderEwmaBody();
           });
@@ -2392,10 +2510,16 @@
             const p = btn.dataset.simPreset;
             const need = tel.forecast?.tssNeededNext7d || 240;
             const d = Math.max(20, Math.round(need / 5 / 5) * 5);
-            if (p === 'glide') appState.labSimTss = [d, 0, d, d, 0, Math.min(200, Math.round(d * 1.4 / 5) * 5), Math.round(d * 0.6 / 5) * 5];
-            else if (p === 'rest') appState.labSimTss = [0, 0, d, d, 0, Math.min(200, d + 20), d];
-            else if (p === 'overload') appState.labSimTss = [60, 45, 75, 0, 65, 130, 90];
-            else if (p === 'taper') appState.labSimTss = [45, 0, 40, 30, 0, 50, 25];
+            if (p === 'calendar') {
+              appState.labSimTss = [...calTssArr];
+              appState.labSimCustom = false;
+            } else {
+              appState.labSimCustom = true;
+              if (p === 'glide') appState.labSimTss = [d, 0, d, d, 0, Math.min(200, Math.round(d * 1.4 / 5) * 5), Math.round(d * 0.6 / 5) * 5];
+              else if (p === 'rest') appState.labSimTss = [0, 0, d, d, 0, Math.min(200, d + 20), d];
+              else if (p === 'overload') appState.labSimTss = [60, 45, 75, 0, 65, 130, 90];
+              else if (p === 'taper') appState.labSimTss = [45, 0, 40, 30, 0, 50, 25];
+            }
             renderEwmaBody();
           });
         });
