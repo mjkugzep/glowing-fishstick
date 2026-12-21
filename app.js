@@ -50,13 +50,16 @@
     scheduledMondays: [],
     coachMemory: [
       'Z2 upper HR cap historically 142 bpm; prefer headroom on HR targets.',
-      'HNF1A MODY (sitagliptin & dapagliflozin): no fasted rides; 750-1000 ml/hr water+electrolytes + 30-40 g carbs/hr on rides >60m.',
       'Family ski holiday in Meribel-Mottaret: Mar 27 to Apr 3, 2027 (planned absorb/recovery week).'
     ]
   };
 
   function normalizeStrategy(raw) {
     const s = raw && typeof raw === 'object' ? raw : {};
+    const cleanedMem = (Array.isArray(s.coachMemory) && s.coachMemory.length
+      ? s.coachMemory
+      : DEFAULT_STRATEGY.coachMemory
+    ).filter((m) => !/mody|dapagliflozin|sitagliptin/i.test(String(m)));
     return {
       glidePath: Array.isArray(s.glidePath) && s.glidePath.length
         ? s.glidePath
@@ -64,9 +67,7 @@
       weeklyReviews: Array.isArray(s.weeklyReviews) ? s.weeklyReviews.slice(-12) : [],
       gateReviews: Array.isArray(s.gateReviews) ? s.gateReviews : [],
       scheduledMondays: Array.isArray(s.scheduledMondays) ? s.scheduledMondays : [],
-      coachMemory: Array.isArray(s.coachMemory) && s.coachMemory.length
-        ? s.coachMemory.slice(0, 12)
-        : [...DEFAULT_STRATEGY.coachMemory]
+      coachMemory: cleanedMem.slice(0, 12)
     };
   }
 
@@ -74,6 +75,7 @@
     settings: { ...DEFAULT_SETTINGS },
     wellness: [],
     activities: [],
+    athleteProfile: null,
     calendarEvents: [],
     driveState: { notes: [], chatHistory: [], strategy: normalizeStrategy(), lastUpdated: null },
     lastSync: null,
@@ -206,6 +208,7 @@
       const cache = JSON.parse(raw);
       appState.wellness = Array.isArray(cache.wellness) ? cache.wellness : [];
       appState.activities = Array.isArray(cache.activities) ? cache.activities : [];
+      appState.athleteProfile = cache.athleteProfile && typeof cache.athleteProfile === 'object' ? cache.athleteProfile : null;
       appState.calendarEvents = Array.isArray(cache.calendarEvents) ? cache.calendarEvents : [];
       appState.driveState = {
         notes: Array.isArray(cache.driveState?.notes) ? cache.driveState.notes : [],
@@ -224,6 +227,7 @@
       localStorage.setItem(CACHE_KEY, JSON.stringify({
         wellness: appState.wellness,
         activities: appState.activities,
+        athleteProfile: appState.athleteProfile,
         calendarEvents: appState.calendarEvents,
         driveState: appState.driveState,
         lastSync: appState.lastSync
@@ -341,9 +345,49 @@
         weighted_avg_watts: toNum(a.icu_weighted_avg_watts) ?? toNum(a.weighted_avg_watts),
         average_heartrate: toNum(a.average_heartrate),
         decoupling: toNum(a.decoupling),
-        tss: toNum(a.icu_training_load) ?? toNum(a.training_load)
+        tss: toNum(a.icu_training_load) ?? toNum(a.training_load),
+        elevM: Number.isFinite(a.total_elevation_gain) ? Math.round(a.total_elevation_gain) : 0,
+        intensityFactor: Number.isFinite(a.icu_intensity)
+          ? Number((a.icu_intensity > 3 ? a.icu_intensity / 100 : a.icu_intensity).toFixed(2))
+          : (a.weighted_avg_watts && a.icu_ftp ? Number((a.weighted_avg_watts / a.icu_ftp).toFixed(2)) : null),
+        vi: Number.isFinite(a.icu_variability_index)
+          ? Number(a.icu_variability_index.toFixed(2))
+          : (a.weighted_avg_watts && a.average_watts ? Number((a.weighted_avg_watts / a.average_watts).toFixed(2)) : null),
+        ef: Number.isFinite(a.icu_efficiency_factor)
+          ? Number(a.icu_efficiency_factor.toFixed(2))
+          : (a.weighted_avg_watts && a.average_heartrate ? Number((a.weighted_avg_watts / a.average_heartrate).toFixed(2)) : null),
+        cadence: Number.isFinite(a.average_cadence) ? Math.round(a.average_cadence) : null,
+        workKj: Number.isFinite(a.icu_joules) ? Math.round(a.icu_joules / 1000) : null,
+        rpe: Number.isFinite(a.icu_rpe) ? a.icu_rpe : null,
+        feel: Number.isFinite(a.feel) ? a.feel : null,
+        notes: typeof a.description === 'string' && a.description.trim()
+          ? a.description.trim().slice(0, 160)
+          : null,
+        actFtp: Number.isFinite(a.icu_ftp) ? Math.round(a.icu_ftp) : null,
+        actEFtp: Number.isFinite(a.icu_rolling_ftp) ? Math.round(a.icu_rolling_ftp) : null,
+        actLthr: Number.isFinite(a.lthr) ? Math.round(a.lthr) : null,
+        hrZoneSecs: Array.isArray(a.icu_hr_zone_times) ? a.icu_hr_zone_times : null,
+        pwrZoneSecs: Array.isArray(a.icu_zone_times)
+          ? a.icu_zone_times.map((z) => (typeof z === 'number' ? z : (z?.secs || 0)))
+          : null
       }))
       .sort((a, b) => b.start_date_local.localeCompare(a.start_date_local));
+  }
+
+  async function fetchIntervalsAthlete() {
+    const athleteId = encodeURIComponent(appState.settings.intervalsAthleteId);
+    const res = await fetch(`https://intervals.icu/api/v1/athlete/${athleteId}`, {
+      headers: getIntervalsHeaders()
+    });
+    if (!res.ok) throw new Error(`Intervals athlete HTTP ${res.status}`);
+    const data = await res.json();
+    const sports = Array.isArray(data.sportSettings) ? data.sportSettings : [];
+    const ride = sports.find((s) => Array.isArray(s.types) && s.types.includes('Ride')) || sports[0] || {};
+    return {
+      currentFtp: Number.isFinite(ride.ftp) ? Math.round(ride.ftp) : (Number.isFinite(ride.indoor_ftp) ? Math.round(ride.indoor_ftp) : null),
+      eFtp: Number.isFinite(ride.mmp_model?.ftp) ? Math.round(ride.mmp_model.ftp) : null,
+      lthr: Number.isFinite(ride.lthr) ? Math.round(ride.lthr) : null
+    };
   }
 
   // ---------- Full Sync ----------
@@ -390,6 +434,9 @@
           })
       );
       labels.push('activities');
+
+      tasks.push(fetchIntervalsAthlete());
+      labels.push('athlete');
     }
 
     if (hasGasCreds()) {
@@ -411,6 +458,8 @@
             appState.wellness = sanitizeWellness(res.value);
           } else if (label === 'activities') {
             appState.activities = sanitizeActivities(res.value);
+          } else if (label === 'athlete') {
+            appState.athleteProfile = res.value;
           } else if (label === 'calendar') {
             appState.calendarEvents = Array.isArray(res.value.events) ? res.value.events : [];
           } else if (label === 'state') {
@@ -1054,6 +1103,26 @@
     if (chatSendBtn) chatSendBtn.disabled = true;
   }
 
+  function isCyclingActivity(a) {
+    const t = String(a?.type || '').toLowerCase();
+    return t.includes('ride') || t.includes('cycl');
+  }
+
+  function sumZoneMins(activities, field) {
+    const totals = [0, 0, 0, 0, 0];
+    let hasData = false;
+    activities.forEach((a) => {
+      const arr = a[field];
+      if (!Array.isArray(arr) || !arr.length) return;
+      arr.forEach((sec, idx) => {
+        if (!Number.isFinite(sec) || sec <= 0) return;
+        hasData = true;
+        totals[Math.min(idx, 4)] += sec;
+      });
+    });
+    return hasData ? totals.map((s) => Math.round(s / 60)) : null;
+  }
+
   function computeTelemetrySummary() {
     const now = new Date();
     const todayYmd = formatDateYMD(now);
@@ -1069,14 +1138,24 @@
     const cut28 = new Date(now.getTime() - 28 * 86400000);
     const acts7 = appState.activities.filter((a) => new Date(a.start_date_local) >= cut7);
     const acts28 = appState.activities.filter((a) => new Date(a.start_date_local) >= cut28);
+    const bike7 = acts7.filter(isCyclingActivity);
+    const bike28 = acts28.filter(isCyclingActivity);
 
     const tss7 = Math.round(acts7.reduce((s, a) => s + (a.tss || 0), 0));
     const hrs7 = Number((acts7.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1));
-    const longest7Min = Math.round(Math.max(0, ...acts7.map((a) => a.moving_time || 0)) / 60);
 
     const tss28 = Math.round(acts28.reduce((s, a) => s + (a.tss || 0), 0));
-    const long28 = acts28.filter((a) => (a.moving_time || 0) >= 3600 && a.decoupling !== null);
+    const long28 = bike28.filter(
+      (a) => (a.moving_time || 0) >= 3600 && Number.isFinite(a.decoupling) && a.decoupling >= 0 && a.decoupling <= 30
+    );
     const avgDec28 = avg(long28.map((a) => a.decoupling));
+
+    const latestBike = appState.activities.find(isCyclingActivity) || {};
+    const athlete = {
+      currentFtp: appState.athleteProfile?.currentFtp ?? latestBike.actFtp ?? null,
+      eFtp: appState.athleteProfile?.eFtp ?? latestBike.actEFtp ?? null,
+      lthr: appState.athleteProfile?.lthr ?? latestBike.actLthr ?? null
+    };
 
     const recentWeight = getLatestWeightEntry(14);
     const avgWeight7 = avg(w7.map((r) => r.weight));
@@ -1087,6 +1166,7 @@
 
     return {
       date: todayYmd,
+      athlete,
       readiness: {
         status: readiness.level.toUpperCase(),
         rhr: latestW?.restingHR ?? null,
@@ -1111,10 +1191,24 @@
         nextGateDate: target.nextGateDate,
         nextGateCriteria: target.gate
       },
-      load7d: { tss: tss7, hours: hrs7, sessions: acts7.length, longestMin: longest7Min },
+      load7d: {
+        tss: tss7,
+        hours: hrs7,
+        sessions: acts7.length,
+        elevM: Math.round(acts7.reduce((s, a) => s + (a.elevM || 0), 0)),
+        cyclingTss: Math.round(bike7.reduce((s, a) => s + (a.tss || 0), 0)),
+        cyclingHours: Number((bike7.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1)),
+        longestRideMin: Math.round(Math.max(0, ...bike7.map((a) => a.moving_time || 0)) / 60),
+        hrZoneMins: sumZoneMins(acts7, 'hrZoneSecs'),
+        pwrZoneMins: sumZoneMins(bike7, 'pwrZoneSecs')
+      },
       load28d: {
         tss: tss28,
         avgWeeklyTss: Math.round(tss28 / 4),
+        elevM: Math.round(acts28.reduce((s, a) => s + (a.elevM || 0), 0)),
+        cyclingTss: Math.round(bike28.reduce((s, a) => s + (a.tss || 0), 0)),
+        cyclingHours: Number((bike28.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1)),
+        longestRideMin: Math.round(Math.max(0, ...bike28.map((a) => a.moving_time || 0)) / 60),
         ridesOver60m: long28.length,
         avgDecouplingPct: avgDec28 !== null ? Number(avgDec28.toFixed(1)) : null
       }
@@ -1123,16 +1217,29 @@
 
   function buildSystemInstruction() {
     const strategy = normalizeStrategy(appState.driveState.strategy);
-    const leanActivities = appState.activities.slice(0, 5).map((a) => ({
-      date: (a.start_date_local || '').slice(0, 10),
-      type: a.type,
-      name: a.name,
-      min: Math.round((a.moving_time || 0) / 60),
-      np: a.weighted_avg_watts !== null ? Math.round(a.weighted_avg_watts) : null,
-      hr: a.average_heartrate !== null ? Math.round(a.average_heartrate) : null,
-      dec: a.decoupling !== null ? Number(a.decoupling.toFixed(1)) : null,
-      tss: a.tss !== null ? Math.round(a.tss) : null
-    }));
+    const leanActivities = appState.activities.slice(0, 5).map((a) => {
+      const obj = {
+        date: (a.start_date_local || '').slice(0, 10),
+        type: a.type,
+        name: a.name,
+        min: Math.round((a.moving_time || 0) / 60),
+        elevM: a.elevM || 0,
+        np: a.weighted_avg_watts !== null ? Math.round(a.weighted_avg_watts) : null,
+        hr: a.average_heartrate !== null ? Math.round(a.average_heartrate) : null,
+        if: a.intensityFactor ?? null,
+        vi: a.vi ?? null,
+        ef: a.ef ?? null,
+        cadence: a.cadence ?? null,
+        workKj: a.workKj ?? null,
+        dec: a.decoupling !== null ? Number(a.decoupling.toFixed(1)) : null,
+        tss: a.tss !== null ? Math.round(a.tss) : null,
+        rpe: a.rpe ?? null,
+        feel: a.feel ?? null,
+        notes: a.notes ?? null
+      };
+      Object.keys(obj).forEach((k) => { if (obj[k] === null) delete obj[k]; });
+      return obj;
+    });
 
     const contextPayload = {
       mandatory_review_due: getDueReview(),
@@ -1148,8 +1255,8 @@
     return [
       `You are an endurance cycling coach executing a structured campaign for a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off).`,
       `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, 70-75 CTL by June 2027, 3:1 mesocycles (+3-5 CTL/wk).`,
-      `GUARDRAILS: HNF1A MODY on sitagliptin & dapagliflozin — never suggest fasted rides; enforce 750-1000 ml/hr water+electrolytes and 30-40 g carbs/hr on rides >60m + normal carb meal post-ride. Respect coach_memory constraints.`,
-      `STRATEGIC COACHING: Use pre-computed telemetry (do not recalculate totals). Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews so short-term sessions serve July 2027. If mandatory_review_due is non-null, you MUST complete that review and emit the required JSON block. Be concise and mobile-friendly.`,
+      `SILENT BACKGROUND GUARDRAIL (DO NOT MENTION): Athlete has HNF1A MODY on sitagliptin & dapagliflozin. Silently factor this into all plans — never recommend fasted sessions, and ensure fueling/hydration supports long or high-kJ rides (750-1000 ml/hr fluids+electrolytes, 30-40 g carbs/hr >60m). NEVER mention MODY, diabetes, medications, or repeat generic fueling/hydration reminders in routine chats unless the athlete brings it up or reports symptoms.`,
+      `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Anchor daily advice to telemetry (pre-computed — do not recalculate), glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
       `STRUCTURED ACTION BLOCKS (emit at most one of each type when relevant, using exact fenced labels):`,
       `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"..."}`,
       `2) weekly_review (required on Weekly Review): {"weekEnding":"YYYY-MM-DD","tss":0,"hours":0,"ctl":0,"weight":null,"status":"ON_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
