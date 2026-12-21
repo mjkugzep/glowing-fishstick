@@ -1123,6 +1123,177 @@
     return hasData ? totals.map((s) => Math.round(s / 60)) : null;
   }
 
+  const GATE_THRESHOLDS = {
+    '2027-01-18': { minRideMin: 120, maxDecoupling: 5.0 },
+    '2027-02-15': { minRideMin: 180, minElevM: 1000, maxDecoupling: 5.0 },
+    '2027-03-15': { minRideMin: 150, maxDecoupling: 5.0 },
+    '2027-04-12': { minRideMin: 120, maxDecoupling: 5.0 },
+    '2027-05-10': { minRideMin: 240, minElevM: 2000, maxDecoupling: 5.0 },
+    '2027-06-07': { minRideMin: 360, minElevM: 3000, maxDecoupling: 5.0 },
+    '2027-07-05': { minRideMin: 90, maxDecoupling: 5.0 }
+  };
+
+  function formatHoursMin(decimalHrs) {
+    if (!Number.isFinite(decimalHrs) || decimalHrs <= 0) return null;
+    const totalMin = Math.round(decimalHrs * 60);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
+  function computeEwmaForecast(actualCtl, actualAtl, todayYmd) {
+    if (!Number.isFinite(actualCtl) || !Number.isFinite(actualAtl)) return null;
+    const now = new Date(`${todayYmd}T12:00:00Z`);
+    const plus7Ymd = formatDateYMD(new Date(now.getTime() + 7 * 86400000));
+    const target7Ctl = getGlidePathTarget(plus7Ymd).ctl;
+    const k7 = 1 - Math.pow(41 / 42, 7);
+    const tssNeededNext7d = Math.max(0, Math.round(7 * ((target7Ctl - actualCtl * (1 - k7)) / k7)));
+
+    const localNow = new Date();
+    const dow = localNow.getDay(); // 0=Sun..6=Sat
+    const daysLeftInWeek = dow === 0 ? 1 : (8 - dow);
+    const nextMon = new Date(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() + daysLeftInWeek);
+    const targetMonCtl = getGlidePathTarget(formatDateYMD(nextMon)).ctl;
+    const kd = 1 - Math.pow(41 / 42, daysLeftInWeek);
+    const tssNeededRestOfWeek = Math.max(0, Math.round(daysLeftInWeek * ((targetMonCtl - actualCtl * (1 - kd)) / kd)));
+
+    return {
+      tssNeededRestOfWeek,
+      daysLeftInWeek,
+      tssNeededNext7d,
+      tsbIfRest1d: Number((actualCtl * (41 / 42) - actualAtl * (6 / 7)).toFixed(1)),
+      tsbIfRest2d: Number((actualCtl * Math.pow(41 / 42, 2) - actualAtl * Math.pow(6 / 7, 2)).toFixed(1))
+    };
+  }
+
+  function computeConsecutiveActiveDays(activities, todayYmd) {
+    const tssByDay = {};
+    activities.forEach((a) => {
+      const d = (a.start_date_local || '').slice(0, 10);
+      if (d) tssByDay[d] = (tssByDay[d] || 0) + (a.tss || 0);
+    });
+    const base = new Date(`${todayYmd}T12:00:00Z`);
+    let offset = (tssByDay[todayYmd] || 0) >= 15 ? 0 : 1;
+    let streak = 0;
+    while (offset < 30) {
+      const ymd = formatDateYMD(new Date(base.getTime() - offset * 86400000));
+      if ((tssByDay[ymd] || 0) >= 15) {
+        streak++;
+        offset++;
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  function computeIntensitySplit(bikeActs, allActs) {
+    const pwr = sumZoneMins(bikeActs, 'pwrZoneSecs');
+    const hr = sumZoneMins(allActs, 'hrZoneSecs');
+    const arr = pwr || hr;
+    if (!arr) return null;
+    const total = arr.reduce((s, v) => s + v, 0);
+    if (total <= 0) return null;
+    const pctEasy = Math.round(((arr[0] + arr[1]) / total) * 100);
+    const pctMod = Math.round((arr[2] / total) * 100);
+    return {
+      source: pwr ? 'power' : 'hr',
+      pctEasy,
+      pctMod,
+      pctHard: Math.max(0, 100 - pctEasy - pctMod)
+    };
+  }
+
+  function computeWeightSlopeKgWk(todayYmd) {
+    const baseMs = new Date(`${todayYmd}T12:00:00Z`).getTime();
+    const cutoffYmd = formatDateYMD(new Date(baseMs - 28 * 86400000));
+    const byDate = {};
+
+    (appState.driveState.notes || []).forEach((n) => {
+      const d = (n.date || '').slice(0, 10);
+      if (d >= cutoffYmd && Number.isFinite(n.weight) && n.weight > 0) byDate[d] = n.weight;
+    });
+    appState.wellness.forEach((w) => {
+      if (w.id >= cutoffYmd && Number.isFinite(w.weight) && w.weight > 0) byDate[w.id] = w.weight;
+    });
+
+    const pts = Object.keys(byDate).sort().map((d) => ({
+      x: (new Date(`${d}T12:00:00Z`).getTime() - baseMs) / 86400000,
+      y: byDate[d]
+    }));
+    if (pts.length < 3 || (pts[pts.length - 1].x - pts[0].x) < 7) return null;
+
+    const n = pts.length;
+    const meanX = pts.reduce((s, p) => s + p.x, 0) / n;
+    const meanY = pts.reduce((s, p) => s + p.y, 0) / n;
+    let num = 0;
+    let den = 0;
+    pts.forEach((p) => {
+      const dx = p.x - meanX;
+      num += dx * (p.y - meanY);
+      den += dx * dx;
+    });
+    return den > 0 ? Number(((num / den) * 7).toFixed(2)) : null;
+  }
+
+  function computeEfTrendPct(activities, nowMs) {
+    const cut14 = nowMs - 14 * 86400000;
+    const cut28 = nowMs - 28 * 86400000;
+    const recent = [];
+    const prior = [];
+    activities.forEach((a) => {
+      if (!isCyclingActivity(a) || !Number.isFinite(a.ef) || a.ef <= 0) return;
+      const ms = new Date(a.start_date_local).getTime();
+      if (ms >= cut14) recent.push(a.ef);
+      else if (ms >= cut28) prior.push(a.ef);
+    });
+    const rAvg = avg(recent);
+    const pAvg = avg(prior);
+    if (!Number.isFinite(rAvg) || !Number.isFinite(pAvg) || pAvg <= 0) return null;
+    return Number((((rAvg - pAvg) / pAvg) * 100).toFixed(1));
+  }
+
+  function computeZonesAndRatios(ftp, ftpSource, lthr, weightKg) {
+    const out = { ftpUsed: ftp, ftpSource };
+    if (Number.isFinite(ftp) && ftp > 0) {
+      out.powerZones = {
+        z1: `<${Math.round(ftp * 0.55)}W`,
+        z2: `${Math.round(ftp * 0.56)}-${Math.round(ftp * 0.75)}W`,
+        z3: `${Math.round(ftp * 0.76)}-${Math.round(ftp * 0.90)}W`,
+        ss: `${Math.round(ftp * 0.88)}-${Math.round(ftp * 0.94)}W`,
+        z4: `${Math.round(ftp * 0.91)}-${Math.round(ftp * 1.05)}W`,
+        z5: `>${Math.round(ftp * 1.05)}W`
+      };
+      if (Number.isFinite(weightKg) && weightKg > 0) {
+        out.wPerKg = Number((ftp / weightKg).toFixed(2));
+        out.raceTargetWPerKg = 3.17;
+        out.ftpForRaceWPerKgNow = Math.round(weightKg * 3.17);
+      }
+    }
+    out.hrZones = Number.isFinite(lthr) && lthr > 0
+      ? {
+          z2Cap: Math.min(142, Math.round(lthr * 0.89)),
+          z3: `${Math.round(lthr * 0.90)}-${Math.round(lthr * 0.94)} bpm`,
+          lthr
+        }
+      : { z2Cap: 142 };
+    return out;
+  }
+
+  function computeRaceProjection(weightKg, ftp) {
+    if (!Number.isFinite(weightKg) || !Number.isFinite(ftp) || typeof estimateEtapeHours !== 'function') return null;
+    const base = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp });
+    if (!Number.isFinite(base)) return null;
+    const p10w = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp: ftp + 10 });
+    const m1kg = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg - 1, ftp });
+    return {
+      estFinish: formatHoursMin(base),
+      deltaTo10hMin: Math.round((base - 10) * 60),
+      savePer10WMin: Number.isFinite(p10w) ? Math.round((base - p10w) * 60) : null,
+      savePer1KgMin: Number.isFinite(m1kg) ? Math.round((base - m1kg) * 60) : null
+    };
+  }
+
   function computeTelemetrySummary() {
     const now = new Date();
     const todayYmd = formatDateYMD(now);
@@ -1164,6 +1335,15 @@
       ? Number((actualCtl - weekAgoW.ctl).toFixed(1))
       : null;
 
+    const liveFtp = athlete.currentFtp || athlete.eFtp || null;
+    const effectiveFtp = liveFtp || target.ftp;
+    const ftpSource = liveFtp ? 'live' : 'glidePathTarget';
+    const currentWeight = recentWeight?.weight ?? avgWeight7 ?? target.weight;
+    const maxSingleRideElev28 = Math.round(Math.max(0, ...bike28.map((a) => a.elevM || 0)));
+    const longestRide28Min = Math.round(Math.max(0, ...bike28.map((a) => a.moving_time || 0)) / 60);
+    const gateRule = GATE_THRESHOLDS[target.nextGateDate] || { minRideMin: 120, maxDecoupling: 5.0 };
+    const weeksToTaper = Math.max(1, (new Date('2027-07-04T12:00:00Z').getTime() - now.getTime()) / (7 * 86400000));
+
     return {
       date: todayYmd,
       athlete,
@@ -1191,6 +1371,22 @@
         nextGateDate: target.nextGateDate,
         nextGateCriteria: target.gate
       },
+      forecast: computeEwmaForecast(actualCtl, latestW?.atl ?? null, todayYmd),
+      zones: computeZonesAndRatios(effectiveFtp, ftpSource, athlete.lthr, currentWeight),
+      trends: {
+        weightRateKgWk: computeWeightSlopeKgWk(todayYmd),
+        requiredWeightRateKgWk: Number(((89.0 - currentWeight) / weeksToTaper).toFixed(2)),
+        efTrend14dPct: computeEfTrendPct(appState.activities, now.getTime())
+      },
+      raceProjection: computeRaceProjection(currentWeight, effectiveFtp),
+      gateScorecard: {
+        nextGateDate: target.nextGateDate,
+        ctlPass: actualCtl !== null ? actualCtl >= target.ctl - 2 : null,
+        weightPass: recentWeight ? recentWeight.weight <= target.weight + 0.5 : null,
+        decouplingPass: avgDec28 !== null ? avgDec28 < gateRule.maxDecoupling : null,
+        longestRidePass: longestRide28Min >= gateRule.minRideMin,
+        singleRideElevPass: gateRule.minElevM ? maxSingleRideElev28 >= gateRule.minElevM : null
+      },
       load7d: {
         tss: tss7,
         hours: hrs7,
@@ -1199,8 +1395,8 @@
         cyclingTss: Math.round(bike7.reduce((s, a) => s + (a.tss || 0), 0)),
         cyclingHours: Number((bike7.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1)),
         longestRideMin: Math.round(Math.max(0, ...bike7.map((a) => a.moving_time || 0)) / 60),
-        hrZoneMins: sumZoneMins(acts7, 'hrZoneSecs'),
-        pwrZoneMins: sumZoneMins(bike7, 'pwrZoneSecs')
+        intensitySplit: computeIntensitySplit(bike7, acts7),
+        consecutiveActiveDays: computeConsecutiveActiveDays(appState.activities, todayYmd)
       },
       load28d: {
         tss: tss28,
@@ -1208,7 +1404,7 @@
         elevM: Math.round(acts28.reduce((s, a) => s + (a.elevM || 0), 0)),
         cyclingTss: Math.round(bike28.reduce((s, a) => s + (a.tss || 0), 0)),
         cyclingHours: Number((bike28.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1)),
-        longestRideMin: Math.round(Math.max(0, ...bike28.map((a) => a.moving_time || 0)) / 60),
+        longestRideMin: longestRide28Min,
         ridesOver60m: long28.length,
         avgDecouplingPct: avgDec28 !== null ? Number(avgDec28.toFixed(1)) : null
       }
@@ -1256,11 +1452,11 @@
       `You are an endurance cycling coach executing a structured campaign for a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off).`,
       `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, 70-75 CTL by June 2027, 3:1 mesocycles (+3-5 CTL/wk).`,
       `SILENT BACKGROUND GUARDRAIL (DO NOT MENTION): Athlete has HNF1A MODY on sitagliptin & dapagliflozin. Silently factor this into all plans — never recommend fasted sessions, and ensure fueling/hydration supports long or high-kJ rides (750-1000 ml/hr fluids+electrolytes, 30-40 g carbs/hr >60m). NEVER mention MODY, diabetes, medications, or repeat generic fueling/hydration reminders in routine chats unless the athlete brings it up or reports symptoms.`,
-      `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Anchor daily advice to telemetry (pre-computed — do not recalculate), glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
+      `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Trust telemetry.forecast, telemetry.zones, telemetry.trends, telemetry.raceProjection, and telemetry.gateScorecard directly — never redo math in your head. Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
       `STRUCTURED ACTION BLOCKS (emit at most one of each type when relevant, using exact fenced labels):`,
       `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"..."}`,
-      `2) weekly_review (required on Weekly Review): {"weekEnding":"YYYY-MM-DD","tss":0,"hours":0,"ctl":0,"weight":null,"status":"ON_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
-      `3) gate_review (required on 4-Week Gate Check): {"date":"YYYY-MM-DD","phase":"...","actualCtl":0,"targetCtl":0,"actualWeight":null,"targetWeight":0,"avgDecoupling":null,"status":"ON_TRACK","verdict":"2 sentence strategic audit & next-block adjustment"}`,
+      `2) weekly_review (required on Weekly Review — app merges telemetry numbers automatically): {"status":"ON_TRACK|CAUTION|OFF_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
+      `3) gate_review (required on 4-Week Gate Check — app merges telemetry numbers automatically): {"status":"PASS|ADJUST|HOLD","verdict":"2 sentence strategic audit & next-block adjustment"}`,
       `4) memory_update (only when athlete shares a durable long-term fact, injury, FTP test, or schedule change): {"add":["short durable fact"],"remove":[]}`,
       `CONTEXT JSON: ${JSON.stringify(contextPayload)}`
     ].join('\n\n');
@@ -1339,11 +1535,11 @@
 
         const wkRes = extractTaggedBlock(displayText, 'weekly_review');
         displayText = wkRes.cleanText;
-        if (wkRes.data?.weekEnding && wkRes.data?.summary) weeklyReview = wkRes.data;
+        if (wkRes.data?.summary) weeklyReview = wkRes.data;
 
         const gtRes = extractTaggedBlock(displayText, 'gate_review');
         displayText = gtRes.cleanText;
-        if (gtRes.data?.date && gtRes.data?.verdict) gateReview = gtRes.data;
+        if (gtRes.data?.verdict) gateReview = gtRes.data;
 
         const memRes = extractTaggedBlock(displayText, 'memory_update');
         displayText = memRes.cleanText;
@@ -1398,17 +1594,31 @@
       };
 
       if (weeklyReview) {
+        const t = computeTelemetrySummary();
+        const wkDate = weeklyReview.weekEnding || t.date;
         renderStrategyCard({
-          title: `🗓️ Weekly Review (${escapeHtml(weeklyReview.weekEnding)} • ${escapeHtml(weeklyReview.status || 'LOGGED')})`,
+          title: `🗓️ Weekly Review (${escapeHtml(wkDate)} • ${escapeHtml(weeklyReview.status || 'ON_TRACK')})`,
           meta: `${weeklyReview.summary}${weeklyReview.nextFocus ? ' Next: ' + weeklyReview.nextFocus : ''}`,
           savedFlag: 'weeklyReviewSaved',
           savedLabel: '✓ Saved to Weekly Log',
           btnLabel: 'Save Weekly Review & Unlock',
           onSave: (st) => {
             const due = getDueReview();
+            const snap = computeTelemetrySummary();
             const entry = {
-              ...weeklyReview,
-              dueDate: due?.type === 'weekly' ? due.dueDate : getMostRecentMondayYmd(new Date())
+              weekEnding: snap.date,
+              dueDate: due?.type === 'weekly' ? due.dueDate : getMostRecentMondayYmd(new Date()),
+              tss: snap.load7d.tss,
+              cyclingTss: snap.load7d.cyclingTss,
+              hours: snap.load7d.hours,
+              ctl: snap.glidePath.actualCtl,
+              targetCtl: snap.glidePath.targetCtl,
+              weight: snap.glidePath.latestWeight,
+              targetWeight: snap.glidePath.targetWeight,
+              ftp: snap.athlete?.currentFtp ?? null,
+              status: weeklyReview.status || 'ON_TRACK',
+              summary: weeklyReview.summary,
+              nextFocus: weeklyReview.nextFocus || ''
             };
             st.weeklyReviews = [...st.weeklyReviews, entry].slice(-12);
           }
@@ -1416,17 +1626,33 @@
       }
 
       if (gateReview) {
+        const t = computeTelemetrySummary();
+        const gPhase = gateReview.phase || t.glidePath.phase || t.date;
+        const gActualCtl = gateReview.actualCtl ?? t.glidePath.actualCtl ?? '--';
+        const gTargetCtl = gateReview.targetCtl ?? t.glidePath.targetCtl ?? '--';
         renderStrategyCard({
-          title: `📊 4-Week Gate (${escapeHtml(gateReview.phase || gateReview.date)} • ${escapeHtml(gateReview.status || 'LOGGED')})`,
-          meta: `CTL ${gateReview.actualCtl ?? '--'}/${gateReview.targetCtl ?? '--'} • ${gateReview.verdict}`,
+          title: `📊 4-Week Gate (${escapeHtml(gPhase)} • ${escapeHtml(gateReview.status || 'LOGGED')})`,
+          meta: `CTL ${gActualCtl}/${gTargetCtl} • ${gateReview.verdict}`,
           savedFlag: 'gateReviewSaved',
           savedLabel: '✓ Locked in Strategy Log',
           btnLabel: 'Save Gate Review & Unlock',
           onSave: (st) => {
             const due = getDueReview();
+            const snap = computeTelemetrySummary();
             const entry = {
-              ...gateReview,
-              dueDate: due?.type === 'gate' ? due.dueDate : getMostRecentMondayYmd(new Date())
+              date: snap.date,
+              dueDate: due?.type === 'gate' ? due.dueDate : getMostRecentMondayYmd(new Date()),
+              phase: snap.glidePath.phase,
+              actualCtl: snap.glidePath.actualCtl,
+              targetCtl: snap.glidePath.targetCtl,
+              actualWeight: snap.glidePath.latestWeight,
+              targetWeight: snap.glidePath.targetWeight,
+              ftp: snap.athlete?.currentFtp ?? null,
+              avgDecoupling: snap.load28d.avgDecouplingPct,
+              longestRideMin: snap.load28d.longestRideMin,
+              scorecard: snap.gateScorecard,
+              status: gateReview.status || 'LOGGED',
+              verdict: gateReview.verdict
             };
             st.gateReviews.push(entry);
           }
@@ -1833,6 +2059,23 @@
   }
 
   // ---------- Tab 4: L'Étape 2027 Calculator ----------
+  function estimateEtapeHours({ riderWeight, bikeWeight, ftp, intensity, fade, allowance }) {
+    if (
+      !Number.isFinite(riderWeight) || riderWeight <= 0 ||
+      !Number.isFinite(bikeWeight) || bikeWeight < 0 ||
+      !Number.isFinite(ftp) || ftp <= 0 ||
+      !Number.isFinite(intensity) ||
+      !Number.isFinite(fade) ||
+      !Number.isFinite(allowance)
+    ) {
+      return null;
+    }
+    const pClimb = ftp * (intensity / 100) * (1 - fade / 200);
+    const vam = (pClimb / (riderWeight + bikeWeight)) * 315;
+    if (!Number.isFinite(vam) || vam <= 0) return null;
+    return (ETAPE_ELEVATION_M / vam) + allowance;
+  }
+
   function updateCalculator() {
     const riderWeight = Number($('#slider-rider-weight').value);
     const bikeWeight = Number($('#slider-bike-weight').value);
@@ -1852,7 +2095,7 @@
     const wkg = pClimb / riderWeight;
     const vam = (pClimb / (riderWeight + bikeWeight)) * 315;
     const climbTime = ETAPE_ELEVATION_M / vam;
-    const totalTime = climbTime + allowance;
+    const totalTime = estimateEtapeHours({ riderWeight, bikeWeight, ftp, intensity, fade, allowance });
 
     $('#calc-power').textContent = Math.round(pClimb);
     $('#calc-wkg').textContent = wkg.toFixed(2);
