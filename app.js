@@ -81,6 +81,7 @@
     lastSync: null,
     selectedEnergy: 3,
     charts: { fitness: null, recovery: null },
+    labSimTss: null,
     isSyncing: false,
     isSendingChat: false
   };
@@ -2148,6 +2149,328 @@
     $('#settings-modal').classList.add('hidden');
   }
 
+  // ---------- Tab 5: Math Lab (Deterministic JS Analytics) ----------
+  function computeWeightOlsStats(todayYmd) {
+    const baseMs = new Date(`${todayYmd}T12:00:00Z`).getTime();
+    const cutoffYmd = formatDateYMD(new Date(baseMs - 28 * 86400000));
+    const byDate = {};
+
+    (appState.driveState.notes || []).forEach((n) => {
+      const d = (n.date || '').slice(0, 10);
+      if (d >= cutoffYmd && Number.isFinite(n.weight) && n.weight > 0) byDate[d] = n.weight;
+    });
+    appState.wellness.forEach((w) => {
+      if (w.id >= cutoffYmd && Number.isFinite(w.weight) && w.weight > 0) byDate[w.id] = w.weight;
+    });
+
+    const pts = Object.keys(byDate).sort().map((d) => ({
+      x: (new Date(`${d}T12:00:00Z`).getTime() - baseMs) / 86400000,
+      y: byDate[d]
+    }));
+    if (pts.length < 2) return { n: pts.length, slopeKgWk: null, r2: null, projTaperKg: null };
+
+    const n = pts.length;
+    const meanX = pts.reduce((s, p) => s + p.x, 0) / n;
+    const meanY = pts.reduce((s, p) => s + p.y, 0) / n;
+    let sxx = 0, sxy = 0, syy = 0;
+    pts.forEach((p) => {
+      const dx = p.x - meanX;
+      const dy = p.y - meanY;
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+    });
+    if (sxx <= 0) return { n, slopeKgWk: null, r2: null, projTaperKg: null };
+
+    const slopeDay = sxy / sxx;
+    const interceptToday = meanY - slopeDay * meanX;
+    const r2 = syy > 0 ? Math.min(1, Math.max(0, (sxy * sxy) / (sxx * syy))) : null;
+    const daysToTaper = Math.max(0, (new Date('2027-07-04T12:00:00Z').getTime() - baseMs) / 86400000);
+    const spanDays = Math.round(pts[n - 1].x - pts[0].x);
+
+    return {
+      n,
+      spanDays,
+      slopeKgWk: Number((slopeDay * 7).toFixed(2)),
+      r2: r2 !== null ? Number(r2.toFixed(2)) : null,
+      interceptToday: Number(interceptToday.toFixed(1)),
+      projTaperKg: spanDays >= 7 ? Number((interceptToday + slopeDay * daysToTaper).toFixed(1)) : null
+    };
+  }
+
+  function simulateEwma7d(startCtl, startAtl, dailyTssArr) {
+    let ctl = Number.isFinite(startCtl) ? startCtl : 10;
+    let atl = Number.isFinite(startAtl) ? startAtl : 10;
+    const rows = [];
+    const now = new Date();
+    dailyTssArr.forEach((tss, idx) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + idx + 1);
+      ctl = ctl + (tss - ctl) / 42;
+      atl = atl + (tss - atl) / 7;
+      const tsb = ctl - atl;
+      rows.push({
+        label: d.toLocaleDateString('en-GB', { weekday: 'short' }),
+        tss,
+        ctl: Number(ctl.toFixed(1)),
+        atl: Number(atl.toFixed(1)),
+        tsb: Number(tsb.toFixed(1))
+      });
+    });
+    return rows;
+  }
+
+  function renderLab() {
+    const heatmapEl = $('#lab-heatmap-card');
+    const ewmaEl = $('#lab-ewma-card');
+    const kinEl = $('#lab-kinematics-card');
+    const zgEl = $('#lab-zones-gate-card');
+    const payEl = $('#lab-payload-card');
+    if (!heatmapEl || !ewmaEl || !kinEl || !zgEl || !payEl) return;
+
+    const tel = computeTelemetrySummary();
+    const gp = tel.glidePath || {};
+    const curW = gp.latestWeight ?? gp.weight7dAvg ?? gp.targetWeight ?? 94.5;
+    const curFtp = tel.zones?.ftpUsed ?? gp.targetFtp ?? 250;
+    const latestW = appState.wellness.length ? appState.wellness[appState.wellness.length - 1] : null;
+    const startCtl = latestW?.ctl ?? gp.actualCtl ?? 10;
+    const startAtl = latestW?.atl ?? startCtl;
+
+    // 1. L'Étape Iso-Time Heatmap & Partial Derivatives
+    const weights = [95, 94, 93, 92, 91, 90, 89, 88];
+    const ftps = [245, 255, 265, 275, 285, 295];
+    const nearestW = weights.reduce((a, b) => (Math.abs(b - curW) < Math.abs(a - curW) ? b : a));
+    const nearestF = ftps.reduce((a, b) => (Math.abs(b - curFtp) < Math.abs(a - curFtp) ? b : a));
+
+    let gridRows = '';
+    weights.forEach((w) => {
+      let cells = `<td style="padding:5px 4px;font-weight:700;color:#cbd5e1;text-align:left;">${w}kg</td>`;
+      ftps.forEach((f) => {
+        const hrs = typeof estimateEtapeHours === 'function'
+          ? estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: w, ftp: f })
+          : null;
+        let bg = 'rgba(148,163,184,0.12)';
+        let fg = '#cbd5e1';
+        if (Number.isFinite(hrs)) {
+          if (hrs <= 10.0) { bg = 'rgba(34,197,94,0.24)'; fg = '#86efac'; }
+          else if (hrs <= 10.5) { bg = 'rgba(245,158,11,0.22)'; fg = '#fcd34d'; }
+          else { bg = 'rgba(239,68,68,0.20)'; fg = '#fca5a5'; }
+        }
+        const isNow = w === nearestW && f === nearestF;
+        const isTarget = w === 89 && f === 285;
+        const ring = isNow
+          ? 'outline:2px solid #38bdf8;outline-offset:-2px;font-weight:800;'
+          : (isTarget ? 'outline:2px solid #a855f7;outline-offset:-2px;font-weight:800;' : '');
+        const txt = Number.isFinite(hrs)
+          ? `${Math.floor(hrs)}:${String(Math.round((hrs % 1) * 60)).padStart(2, '0')}`
+          : '--';
+        cells += `<td style="padding:5px 3px;text-align:center;background:${bg};color:${fg};border-radius:4px;${ring}">${txt}</td>`;
+      });
+      gridRows += `<tr>${cells}</tr>`;
+    });
+
+    const rp = tel.raceProjection;
+    const wPerKgEquiv = (rp?.savePer1KgMin && rp?.savePer10WMin)
+      ? Number(((rp.savePer1KgMin / rp.savePer10WMin) * 10).toFixed(1))
+      : null;
+
+    heatmapEl.innerHTML = `
+      <div class="card-header">
+        <h3>1. L'Étape Iso-Time Matrix (4,850m D+)</h3>
+        <span class="badge">${escapeHtml(rp?.estFinish || '--')}</span>
+      </div>
+      <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:8px;">
+        <span style="color:#38bdf8;">■</span> Now (${curW.toFixed(1)}kg / ${curFtp}W) &nbsp;
+        <span style="color:#a855f7;">■</span> Target (89kg / 285W) &nbsp;
+        <span style="color:#86efac;">■</span> ≤10h &nbsp;
+        <span style="color:#fcd34d;">■</span> Cut-off &nbsp;
+        <span style="color:#fca5a5;">■</span> >10h30
+      </div>
+      <table style="width:100%;border-collapse:separate;border-spacing:3px;font-size:0.74rem;font-variant-numeric:tabular-nums;">
+        <thead>
+          <tr style="color:#94a3b8;">
+            <th style="text-align:left;padding:3px;">Mass\\FTP</th>
+            ${ftps.map((f) => `<th style="text-align:center;padding:3px;">${f}W</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>${gridRows}</tbody>
+      </table>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;font-size:0.78rem;">
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">∂T / ∂FTP (+10W)</div>
+          <div style="font-weight:700;color:#38bdf8;">-${rp?.savePer10WMin ?? '--'} min</div>
+        </div>
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">∂T / ∂m (-1 kg)</div>
+          <div style="font-weight:700;color:#a855f7;">-${rp?.savePer1KgMin ?? '--'} min</div>
+        </div>
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">MRS (1 kg eq.)</div>
+          <div style="font-weight:700;color:#22c55e;">${wPerKgEquiv !== null ? `${wPerKgEquiv} W` : '--'}</div>
+        </div>
+      </div>
+    `;
+
+    // 2. Interactive 7-Day Banister EWMA Simulator
+    const defaultDaily = Math.max(20, Math.min(120, Math.round((tel.forecast?.tssNeededNext7d || 240) / 5)));
+    if (!Array.isArray(appState.labSimTss) || appState.labSimTss.length !== 7) {
+      appState.labSimTss = [defaultDaily, 0, defaultDaily, defaultDaily, 0, Math.round(defaultDaily * 1.4), Math.round(defaultDaily * 0.9)];
+    }
+
+    const renderEwmaBody = () => {
+      const sim = simulateEwma7d(startCtl, startAtl, appState.labSimTss);
+      const totalTss = appState.labSimTss.reduce((s, v) => s + v, 0);
+      const endRow = sim[sim.length - 1];
+      const minTsb = Math.min(...sim.map((r) => r.tsb));
+      const target7 = getGlidePathTarget(formatDateYMD(new Date(Date.now() + 7 * 86400000))).ctl;
+      const tsbWarn = minTsb < -20;
+
+      ewmaEl.innerHTML = `
+        <div class="card-header">
+          <h3>2. Banister EWMA Sandbox (τ₁=42, τ₂=7)</h3>
+          <span class="badge">${totalTss} TSS</span>
+        </div>
+        <div style="font-family:monospace;font-size:0.72rem;color:#94a3b8;margin-bottom:8px;">
+          CTLₜ = CTLₜ₋₁ + (TSS−CTLₜ₋₁)/42 &nbsp;|&nbsp; ATLₜ = ATLₜ₋₁ + (TSS−ATLₜ₋₁)/7
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="glide">Glide (${tel.forecast?.tssNeededNext7d ?? '--'})</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="rest">2d Rest</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="overload">Big Week</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-sim-preset="taper">Taper</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;font-size:0.78rem;">
+          <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+            <div style="color:#94a3b8;font-size:0.7rem;">Day+7 CTL</div>
+            <div style="font-weight:700;color:#38bdf8;">${endRow.ctl} <span style="font-weight:400;color:#94a3b8;">/ ${target7}</span></div>
+          </div>
+          <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+            <div style="color:#94a3b8;font-size:0.7rem;">Min TSB</div>
+            <div style="font-weight:700;color:${tsbWarn ? '#f87171' : '#22c55e'};">${minTsb}${tsbWarn ? ' ⚠' : ''}</div>
+          </div>
+          <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+            <div style="color:#94a3b8;font-size:0.7rem;">Rest 1d / 2d TSB</div>
+            <div style="font-weight:700;color:#e2e8f0;">${tel.forecast?.tsbIfRest1d ?? '--'} / ${tel.forecast?.tsbIfRest2d ?? '--'}</div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${sim.map((r, i) => `
+            <div style="display:grid;grid-template-columns:36px 1fr 44px 86px;align-items:center;gap:6px;font-size:0.75rem;font-variant-numeric:tabular-nums;">
+              <span style="color:#cbd5e1;font-weight:600;">${r.label}</span>
+              <input type="range" min="0" max="200" step="5" value="${r.tss}" data-sim-day="${i}" style="width:100%;accent-color:#38bdf8;" />
+              <span style="text-align:right;color:#e2e8f0;">${r.tss}</span>
+              <span style="text-align:right;color:${r.tsb < -20 ? '#f87171' : '#94a3b8'};">C:${r.ctl} F:${r.tsb}</span>
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      ewmaEl.querySelectorAll('input[data-sim-day]').forEach((inp) => {
+        inp.addEventListener('input', (e) => {
+          appState.labSimTss[Number(e.target.dataset.simDay)] = Number(e.target.value);
+          renderEwmaBody();
+        });
+      });
+
+      ewmaEl.querySelectorAll('button[data-sim-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const p = btn.dataset.simPreset;
+          const need = tel.forecast?.tssNeededNext7d || 240;
+          const d = Math.max(20, Math.round(need / 5 / 5) * 5);
+          if (p === 'glide') appState.labSimTss = [d, 0, d, d, 0, Math.min(200, Math.round(d * 1.4 / 5) * 5), Math.round(d * 0.6 / 5) * 5];
+          else if (p === 'rest') appState.labSimTss = [0, 0, d, d, 0, Math.min(200, d + 20), d];
+          else if (p === 'overload') appState.labSimTss = [60, 45, 75, 0, 65, 130, 90];
+          else if (p === 'taper') appState.labSimTss = [45, 0, 40, 30, 0, 50, 25];
+          renderEwmaBody();
+        });
+      });
+    };
+    renderEwmaBody();
+
+    // 3. OLS Weight Regression & Aerobic Kinematics
+    const ols = computeWeightOlsStats(tel.date);
+    const split = tel.load7d?.intensitySplit;
+    const efTrend = tel.trends?.efTrend14dPct;
+    const reqRate = tel.trends?.requiredWeightRateKgWk;
+
+    kinEl.innerHTML = `
+      <div class="card-header">
+        <h3>3. OLS Weight Fit & Aerobic Kinematics</h3>
+        <span class="badge">${ols.n} pts</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:0.78rem;margin-bottom:10px;">
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">OLS Slope β₁ (Req)</div>
+          <div style="font-weight:700;color:#e2e8f0;">${ols.slopeKgWk !== null ? `${ols.slopeKgWk} kg/wk` : 'Need ≥7d'} <span style="font-weight:400;color:#94a3b8;">(${reqRate ?? '--'})</span></div>
+        </div>
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">Fit R² / Jul 4 Proj.</div>
+          <div style="font-weight:700;color:#e2e8f0;">R²=${ols.r2 ?? '--'} • ${ols.projTaperKg !== null ? `${ols.projTaperKg} kg` : '--'}</div>
+        </div>
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">14d EF Trend (NP/HR)</div>
+          <div style="font-weight:700;color:${efTrend > 0 ? '#22c55e' : (efTrend < 0 ? '#f87171' : '#e2e8f0')};">${efTrend !== null ? `${efTrend > 0 ? '+' : ''}${efTrend}%` : '--'}</div>
+        </div>
+        <div style="background:rgba(15,23,42,0.55);padding:8px;border-radius:8px;">
+          <div style="color:#94a3b8;font-size:0.7rem;">28d Z2 Decoupling / D+</div>
+          <div style="font-weight:700;color:#e2e8f0;">${tel.load28d?.avgDecouplingPct ?? '--'}% • ${tel.load28d?.elevM ?? 0}m</div>
+        </div>
+      </div>
+      <div style="font-size:0.74rem;color:#94a3b8;margin-bottom:4px;">
+        7d Polarized Split (${split ? `${split.source.toUpperCase()}: ${split.pctEasy}% Easy / ${split.pctMod}% Mod / ${split.pctHard}% Hard` : 'No zone data'})
+      </div>
+      ${split ? `
+        <div style="display:flex;height:10px;border-radius:6px;overflow:hidden;background:#1e293b;">
+          <div style="width:${split.pctEasy}%;background:#22c55e;"></div>
+          <div style="width:${split.pctMod}%;background:#f59e0b;"></div>
+          <div style="width:${split.pctHard}%;background:#ef4444;"></div>
+        </div>
+      ` : ''}
+    `;
+
+    // 4. Live Power Zones & Deterministic Gate Scorecard
+    const z = tel.zones || {};
+    const pz = z.powerZones || {};
+    const sc = tel.gateScorecard || {};
+    const badgeBool = (v) => v === true
+      ? '<span style="color:#22c55e;font-weight:700;">PASS</span>'
+      : (v === false ? '<span style="color:#f87171;font-weight:700;">GAP</span>' : '<span style="color:#94a3b8;">N/A</span>');
+
+    zgEl.innerHTML = `
+      <div class="card-header">
+        <h3>4. Zones & Gate Scorecard</h3>
+        <span class="badge">${z.wPerKg ?? '--'} / ${z.raceTargetWPerKg ?? 3.17} W/kg</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:0.74rem;margin-bottom:10px;">
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>Z2:</strong> ${escapeHtml(pz.z2 || '--')}</div>
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>Z3:</strong> ${escapeHtml(pz.z3 || '--')}</div>
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>SS:</strong> ${escapeHtml(pz.ss || '--')}</div>
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>Z4:</strong> ${escapeHtml(pz.z4 || '--')}</div>
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>Z2 HR Cap:</strong> ≤${z.hrZones?.z2Cap ?? 142}</div>
+        <div style="background:rgba(15,23,42,0.55);padding:6px;border-radius:6px;"><strong>Streak:</strong> ${tel.load7d?.consecutiveActiveDays ?? 0}d</div>
+      </div>
+      <div style="font-size:0.76rem;border-top:1px solid rgba(148,163,184,0.18);padding-top:8px;display:grid;grid-template-columns:repeat(2,1fr);gap:6px;">
+        <div>Next Gate (${escapeHtml(sc.nextGateDate || '--')}):</div>
+        <div style="text-align:right;color:#94a3b8;">FTP: ${curFtp}W (${escapeHtml(z.ftpSource || 'est')})</div>
+        <div>CTL vs Glide: ${badgeBool(sc.ctlPass)}</div>
+        <div>Weight vs Glide: ${badgeBool(sc.weightPass)}</div>
+        <div>Z2 Decoupling (<5%): ${badgeBool(sc.decouplingPass)}</div>
+        <div>Longest Ride Gate: ${badgeBool(sc.longestRidePass)}</div>
+      </div>
+    `;
+
+    // 5. Raw LLM Telemetry Payload Inspector
+    const jsonStr = JSON.stringify(tel, null, 2);
+    const estTokens = Math.ceil(jsonStr.length / 4);
+    payEl.innerHTML = `
+      <details>
+        <summary style="cursor:pointer;font-weight:700;font-size:0.85rem;color:#cbd5e1;">
+          5. Live Coach Telemetry JSON (~${estTokens} tokens)
+        </summary>
+        <pre style="margin-top:8px;padding:10px;background:#020617;border-radius:8px;overflow-x:auto;font-size:0.7rem;color:#94a3b8;line-height:1.35;">${escapeHtml(jsonStr)}</pre>
+      </details>
+    `;
+  }
+
   // ---------- Navigation ----------
   function switchTab(tabId) {
     $$('.nav-tab').forEach((btn) => {
@@ -2160,6 +2483,8 @@
     });
     if (tabId === 'trends') {
       renderTrends();
+    } else if (tabId === 'lab') {
+      renderLab();
     } else if (tabId === 'coach') {
       const msgs = $('#chat-messages');
       msgs.scrollTop = msgs.scrollHeight;
@@ -2170,6 +2495,7 @@
     renderToday();
     renderChat();
     renderTrends();
+    renderLab();
     updateSyncPill();
   }
 

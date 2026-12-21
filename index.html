@@ -351,10 +351,27 @@
           </div>
         </article>
       </section>
+
+      <!-- TAB 5: MATH LAB -->
+      <section id="tab-lab" class="tab-panel" aria-label="Math Lab">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Σ Math Lab — Physics &amp; Kinematics</h2>
+            <span class="badge" id="lab-updated-badge">Live JS</span>
+          </div>
+          <p style="font-size:0.8rem;color:#94a3b8;margin:0;">Deterministic models computed locally from Intervals.icu + Drive state. Zero LLM tokens.</p>
+        </div>
+
+        <div class="card" id="lab-heatmap-card"></div>
+        <div class="card" id="lab-ewma-card"></div>
+        <div class="card" id="lab-kinematics-card"></div>
+        <div class="card" id="lab-zones-gate-card"></div>
+        <div class="card" id="lab-payload-card"></div>
+      </section>
     </main>
 
-    <!-- Bottom 4-Tab Navigation -->
-    <nav class="bottom-nav" aria-label="Primary Navigation">
+    <!-- Bottom 5-Tab Navigation -->
+    <nav class="bottom-nav" style="grid-template-columns: repeat(5, 1fr);" aria-label="Primary Navigation">
       <button class="nav-tab active" type="button" data-tab="today" aria-current="page">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 10.5 12 3l9 7.5"/>
@@ -385,6 +402,11 @@
           <path d="M9 10h6"/>
         </svg>
         <span>L'Étape</span>
+      </button>
+
+      <button class="nav-tab" type="button" data-tab="lab" aria-label="Math Lab">
+        <span style="font-weight:700;font-size:1.15rem;line-height:22px;">Σ</span>
+        <span>Lab</span>
       </button>
     </nav>
   </div>
