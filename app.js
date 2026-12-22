@@ -1457,7 +1457,7 @@
       `SILENT BACKGROUND GUARDRAIL (DO NOT MENTION): Athlete has HNF1A MODY on sitagliptin & dapagliflozin. Silently factor this into all plans — never recommend fasted sessions, and ensure fueling/hydration supports long or high-kJ rides (750-1000 ml/hr fluids+electrolytes, 30-40 g carbs/hr >60m). NEVER mention MODY, diabetes, medications, or repeat generic fueling/hydration reminders in routine chats unless the athlete brings it up or reports symptoms.`,
       `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Trust telemetry.forecast, telemetry.zones, telemetry.trends, telemetry.raceProjection, and telemetry.gateScorecard directly — never redo math in your head. Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
       `STRUCTURED ACTION BLOCKS (use exact fenced labels; calendar_action may contain a JSON array of multiple events for weekly plans; emit at most one weekly_review, gate_review, or memory_update):`,
-      `1) calendar_action: {"id":"optional","title":"...","start":"ISO","end":"ISO","description":"Include 'Est TSS: <number>' on every workout"} OR an array [{"title":"...","start":"ISO","end":"ISO","description":"..."}, ...] when scheduling multiple sessions.`,
+      `1) calendar_action: {"id":"optional","title":"...","type":"Ride|VirtualRide","start":"ISO","end":"ISO","description":"Include 'Est TSS: <number>' on every workout","workout":"Optional Intervals.icu structured steps for Garmin/Zwift sync, e.g. 'Warmup\\n- 15m 55-65%\\n\\nMain Set 3x\\n- 10m 88-92%\\n- 5m 55%\\n\\nCooldown\\n- 10m 50%'"} OR an array [...] when scheduling multiple sessions.`,
       `2) weekly_review (required on Weekly Review — app merges telemetry numbers automatically): {"status":"ON_TRACK|CAUTION|OFF_TRACK","summary":"1-2 sentence grade","nextFocus":"1 sentence priority"}`,
       `3) gate_review (required on 4-Week Gate Check — app merges telemetry numbers automatically): {"status":"PASS|ADJUST|HOLD","verdict":"2 sentence strategic audit & next-block adjustment"}`,
       `4) memory_update (only when athlete shares a durable long-term fact, injury, FTP test, or schedule change): {"add":["short durable fact"],"remove":[]}`,
@@ -1704,6 +1704,53 @@
             ? msg.appliedCalendarIdx
             : (msg.calendarApplied ? calActions.map((_, i) => i) : [])
         );
+        const intervalsSet = new Set(
+          Array.isArray(msg.pushedIntervalsIdx) ? msg.pushedIntervalsIdx : []
+        );
+
+        const formatLocalIsoNoTz = (isoStr) => {
+          const d = new Date(isoStr);
+          if (Number.isNaN(d.getTime())) return String(isoStr || '').slice(0, 19);
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        };
+
+        const pushWorkoutToIntervals = async (act, actIdx) => {
+          if (!hasIntervalsCreds()) {
+            throw new Error('Configure Intervals.icu Athlete ID & API Key in Settings first.');
+          }
+          const athleteId = encodeURIComponent(appState.settings.intervalsAthleteId);
+          const startLocal = formatLocalIsoNoTz(act.start);
+          const slug = String(act.title || 'workout')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')
+            .slice(0, 32);
+          const externalId = `etape_${startLocal.slice(0, 10)}_${slug || actIdx}`;
+          const body = [{
+            category: 'WORKOUT',
+            start_date_local: startLocal,
+            type: act.type || 'Ride',
+            name: act.title,
+            description: act.workout || act.description || '',
+            external_id: externalId
+          }];
+          const res = await fetch(`https://intervals.icu/api/v1/athlete/${athleteId}/events/bulk?upsert=true`, {
+            method: 'POST',
+            headers: {
+              ...getIntervalsHeaders(),
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body)
+          });
+          if (!res.ok) {
+            const errTxt = await res.text();
+            throw new Error(`Intervals HTTP ${res.status}: ${errTxt.slice(0, 100)}`);
+          }
+          intervalsSet.add(actIdx);
+          appState.driveState.chatHistory[index].pushedIntervalsIdx = [...intervalsSet];
+          return res.json();
+        };
 
         const upsertOneEvent = async (act, actIdx) => {
           const res = await callGas('upsertEvent', { event: act });
@@ -1720,6 +1767,8 @@
           }
         };
 
+        const workoutEligibleIndices = [];
+
         calActions.forEach((act, actIdx) => {
           const card = document.createElement('div');
           card.className = 'calendar-action-card';
@@ -1730,6 +1779,16 @@
             <div class="calendar-action-title">📅 ${escapeHtml(act.title)}</div>
             <div class="calendar-action-meta">${escapeHtml(timeRange)}${escapeHtml(tssLabel)}</div>
           `;
+
+          if (act.workout) {
+            const details = document.createElement('details');
+            details.style.margin = '4px 0 6px';
+            details.innerHTML = `
+              <summary style="cursor:pointer;font-size:0.76rem;color:#94a3b8;">View workout steps</summary>
+              <pre style="margin:6px 0 0;padding:8px;background:rgba(2,6,23,0.75);border-radius:6px;font-size:0.72rem;color:#cbd5e1;white-space:pre-wrap;">${escapeHtml(act.workout)}</pre>
+            `;
+            card.appendChild(details);
+          }
 
           if (appliedSet.has(actIdx)) {
             const badge = document.createElement('div');
@@ -1765,6 +1824,43 @@
             });
             card.appendChild(btn);
           }
+
+          const hasWorkout = Boolean(act.workout || estTss > 0);
+          if (hasWorkout) {
+            workoutEligibleIndices.push(actIdx);
+            if (intervalsSet.has(actIdx)) {
+              const iBadge = document.createElement('div');
+              iBadge.className = 'applied-badge';
+              iBadge.style.marginTop = '4px';
+              iBadge.textContent = '✓ Sent to Intervals (Garmin)';
+              card.appendChild(iBadge);
+            } else {
+              const iBtn = document.createElement('button');
+              iBtn.type = 'button';
+              iBtn.className = 'btn btn-secondary btn-sm';
+              iBtn.style.marginTop = '4px';
+              iBtn.textContent = 'Send to Intervals / Garmin';
+              iBtn.addEventListener('click', async () => {
+                iBtn.disabled = true;
+                iBtn.textContent = 'Sending...';
+                try {
+                  await pushWorkoutToIntervals(act, actIdx);
+                  saveCache();
+                  renderChat();
+                  if (hasGasCreds()) {
+                    callGas('saveState', { state: appState.driveState }).catch(() => {});
+                  }
+                  showToast('Workout sent to Intervals.icu (syncs to Garmin)', 'success');
+                } catch (err) {
+                  iBtn.disabled = false;
+                  iBtn.textContent = 'Send to Intervals / Garmin';
+                  showToast(err.message, 'error', 4500);
+                }
+              });
+              card.appendChild(iBtn);
+            }
+          }
+
           wrap.appendChild(card);
         });
 
@@ -1806,6 +1902,38 @@
             }
           });
           wrap.appendChild(allBtn);
+        }
+
+        const remainingIntervals = workoutEligibleIndices.filter((i) => !intervalsSet.has(i));
+        if (workoutEligibleIndices.length > 1 && remainingIntervals.length > 1) {
+          const allIntBtn = document.createElement('button');
+          allIntBtn.type = 'button';
+          allIntBtn.className = 'btn btn-secondary btn-sm';
+          allIntBtn.style.marginTop = '6px';
+          allIntBtn.textContent = `Send All ${remainingIntervals.length} Workouts to Intervals / Garmin`;
+          allIntBtn.addEventListener('click', async () => {
+            allIntBtn.disabled = true;
+            allIntBtn.textContent = `Sending 0/${remainingIntervals.length}...`;
+            let done = 0;
+            try {
+              for (const idx of remainingIntervals) {
+                await pushWorkoutToIntervals(calActions[idx], idx);
+                done++;
+                allIntBtn.textContent = `Sending ${done}/${remainingIntervals.length}...`;
+              }
+              saveCache();
+              renderChat();
+              if (hasGasCreds()) {
+                callGas('saveState', { state: appState.driveState }).catch(() => {});
+              }
+              showToast(`Sent ${done} workouts to Intervals.icu (Garmin)`, 'success');
+            } catch (err) {
+              saveCache();
+              renderChat();
+              showToast(`Sent ${done}/${remainingIntervals.length}; failed on next: ${err.message}`, 'error', 5000);
+            }
+          });
+          wrap.appendChild(allIntBtn);
         }
       }
 
