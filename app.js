@@ -37,13 +37,13 @@
   const DEFAULT_STRATEGY = {
     glidePath: [
       { date: '2026-12-19', phase: 'Baseline', ctl: 10, weight: 94.5, ftp: 250, isGate: false, gate: 'Consistent Z2 rebuild' },
-      { date: '2027-01-18', phase: 'Base 1 (Rebuild)', ctl: 24, weight: 93.7, ftp: 255, isGate: true, gate: '2h Z2 ride, decoupling < 5%' },
-      { date: '2027-02-15', phase: 'Base 2 (Aerobic)', ctl: 36, weight: 92.8, ftp: 260, isGate: true, gate: '3h Z2 ride, 1,000m D+' },
-      { date: '2027-03-15', phase: 'Build 1 (Tempo/SS)', ctl: 48, weight: 91.9, ftp: 268, isGate: true, gate: '2x20m @ 88-90% FTP; eFTP check' },
-      { date: '2027-04-12', phase: 'Spring / Absorb', ctl: 52, weight: 91.5, ftp: 270, isGate: true, gate: 'Maintain CTL across Mar 27-Apr 3 ski week' },
-      { date: '2027-05-10', phase: 'Build 2 (Climbing)', ctl: 64, weight: 90.6, ftp: 276, isGate: true, gate: '4-5h ride, 2,000m+ D+, fueling test' },
-      { date: '2027-06-07', phase: 'Peak (Alpine Sim)', ctl: 74, weight: 89.7, ftp: 282, isGate: true, gate: '6h+ / 3,000m+ D+ dress rehearsal' },
-      { date: '2027-07-05', phase: 'Taper (Race Ready)', ctl: 71, weight: 89.0, ftp: 282, isGate: true, gate: 'Fresh legs (TSB +5 to +15), final pacing lock' }
+      { date: '2027-01-18', phase: 'Base 1 (Rebuild)', ctl: 26, weight: 93.7, ftp: 255, isGate: true, gate: '2h Z2 ride, decoupling < 5%' },
+      { date: '2027-02-15', phase: 'Base 2 (Aerobic)', ctl: 40, weight: 92.8, ftp: 260, isGate: true, gate: '3h Z2 ride, 1,000m D+' },
+      { date: '2027-03-15', phase: 'Build 1 (Core Build)', ctl: 54, weight: 91.9, ftp: 268, isGate: true, gate: '2x20m @ 88-90% FTP; eFTP check' },
+      { date: '2027-04-12', phase: 'Spring / Absorb', ctl: 58, weight: 91.5, ftp: 270, isGate: true, gate: 'Maintain CTL across Mar 27-Apr 3 ski week' },
+      { date: '2027-05-10', phase: 'Build 2 (Durability)', ctl: 72, weight: 90.6, ftp: 276, isGate: true, gate: '4-5h ride (220-280 TSS), 2,000m+ D+, fueling test' },
+      { date: '2027-06-07', phase: 'Peak (Alpine Sim)', ctl: 85, weight: 89.7, ftp: 282, isGate: true, gate: 'Repeated 5-6h rides (250-320 TSS), 3,000m+ D+' },
+      { date: '2027-07-05', phase: 'Taper (Race Ready)', ctl: 79, weight: 89.0, ftp: 282, isGate: true, gate: 'Fresh legs (TSB +5 to +15), final pacing lock' }
     ],
     weeklyReviews: [],
     gateReviews: [],
@@ -60,8 +60,10 @@
       ? s.coachMemory
       : DEFAULT_STRATEGY.coachMemory
     ).filter((m) => !/mody|dapagliflozin|sitagliptin/i.test(String(m)));
+    const isLegacy74Peak = Array.isArray(s.glidePath)
+      && s.glidePath.some((g) => g.date === '2027-06-07' && g.ctl === 74);
     return {
-      glidePath: Array.isArray(s.glidePath) && s.glidePath.length
+      glidePath: (Array.isArray(s.glidePath) && s.glidePath.length && !isLegacy74Peak)
         ? s.glidePath
         : DEFAULT_STRATEGY.glidePath.map((g) => ({ ...g })),
       weeklyReviews: Array.isArray(s.weeklyReviews) ? s.weeklyReviews.slice(-12) : [],
@@ -1131,8 +1133,8 @@
     '2027-02-15': { minRideMin: 180, minElevM: 1000, maxDecoupling: 5.0 },
     '2027-03-15': { minRideMin: 150, maxDecoupling: 5.0 },
     '2027-04-12': { minRideMin: 120, maxDecoupling: 5.0 },
-    '2027-05-10': { minRideMin: 240, minElevM: 2000, maxDecoupling: 5.0 },
-    '2027-06-07': { minRideMin: 360, minElevM: 3000, maxDecoupling: 5.0 },
+    '2027-05-10': { minRideMin: 240, minElevM: 2000, maxDecoupling: 5.0, minLongRides28d: 2, minLongRideMin28d: 240 },
+    '2027-06-07': { minRideMin: 360, minElevM: 3000, maxDecoupling: 5.0, minLongRides28d: 2, minLongRideMin28d: 300 },
     '2027-07-05': { minRideMin: 90, maxDecoupling: 5.0 }
   };
 
@@ -1283,15 +1285,26 @@
     return out;
   }
 
-  function computeRaceProjection(weightKg, ftp) {
+  function computeRaceProjection(weightKg, ftp, actualCtl = null) {
     if (!Number.isFinite(weightKg) || !Number.isFinite(ftp) || typeof estimateEtapeHours !== 'function') return null;
-    const base = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp });
+    const peakFade = DEFAULT_CALC.fade; // 5% at peak durability (CTL >= 82)
+    let fadeUsedPct = peakFade;
+    if (Number.isFinite(actualCtl)) {
+      if (actualCtl >= 82) fadeUsedPct = 5;
+      else if (actualCtl >= 75) fadeUsedPct = 6;
+      else if (actualCtl >= 65) fadeUsedPct = 7;
+      else fadeUsedPct = 9;
+    }
+    const base = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp, fade: fadeUsedPct });
     if (!Number.isFinite(base)) return null;
-    const p10w = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp: ftp + 10 });
-    const m1kg = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg - 1, ftp });
+    const peakBase = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp, fade: peakFade });
+    const p10w = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg, ftp: ftp + 10, fade: fadeUsedPct });
+    const m1kg = estimateEtapeHours({ ...DEFAULT_CALC, riderWeight: weightKg - 1, ftp, fade: fadeUsedPct });
     return {
       estFinish: formatHoursMin(base),
       deltaTo10hMin: Math.round((base - 10) * 60),
+      fadeUsedPct,
+      durabilityPenaltyMin: Number.isFinite(peakBase) ? Math.max(0, Math.round((base - peakBase) * 60)) : 0,
       savePer10WMin: Number.isFinite(p10w) ? Math.round((base - p10w) * 60) : null,
       savePer1KgMin: Number.isFinite(m1kg) ? Math.round((base - m1kg) * 60) : null
     };
@@ -1344,7 +1357,12 @@
     const currentWeight = recentWeight?.weight ?? avgWeight7 ?? target.weight;
     const maxSingleRideElev28 = Math.round(Math.max(0, ...bike28.map((a) => a.elevM || 0)));
     const longestRide28Min = Math.round(Math.max(0, ...bike28.map((a) => a.moving_time || 0)) / 60);
+    const ridesOver4h = bike28.filter((a) => (a.moving_time || 0) >= 14400).length;
+    const ridesOver5h = bike28.filter((a) => (a.moving_time || 0) >= 18000).length;
     const gateRule = GATE_THRESHOLDS[target.nextGateDate] || { minRideMin: 120, maxDecoupling: 5.0 };
+    const qualifyingRepeatRides = gateRule.minLongRides28d
+      ? bike28.filter((a) => (a.moving_time || 0) >= (gateRule.minLongRideMin28d || 240) * 60).length
+      : null;
     const weeksToTaper = Math.max(1, (new Date('2027-07-04T12:00:00Z').getTime() - now.getTime()) / (7 * 86400000));
 
     return {
@@ -1381,13 +1399,14 @@
         requiredWeightRateKgWk: Number(((89.0 - currentWeight) / weeksToTaper).toFixed(2)),
         efTrend14dPct: computeEfTrendPct(appState.activities, now.getTime())
       },
-      raceProjection: computeRaceProjection(currentWeight, effectiveFtp),
+      raceProjection: computeRaceProjection(currentWeight, effectiveFtp, actualCtl),
       gateScorecard: {
         nextGateDate: target.nextGateDate,
         ctlPass: actualCtl !== null ? actualCtl >= target.ctl - 2 : null,
         weightPass: recentWeight ? recentWeight.weight <= target.weight + 0.5 : null,
         decouplingPass: avgDec28 !== null ? avgDec28 < gateRule.maxDecoupling : null,
         longestRidePass: longestRide28Min >= gateRule.minRideMin,
+        longRideRepeatPass: gateRule.minLongRides28d ? qualifyingRepeatRides >= gateRule.minLongRides28d : null,
         singleRideElevPass: gateRule.minElevM ? maxSingleRideElev28 >= gateRule.minElevM : null
       },
       load7d: {
@@ -1409,6 +1428,8 @@
         cyclingHours: Number((bike28.reduce((s, a) => s + (a.moving_time || 0), 0) / 3600).toFixed(1)),
         longestRideMin: longestRide28Min,
         ridesOver60m: long28.length,
+        ridesOver4h,
+        ridesOver5h,
         avgDecouplingPct: avgDec28 !== null ? Number(avgDec28.toFixed(1)) : null
       }
     };
@@ -1452,8 +1473,9 @@
     };
 
     return [
-      `You are an endurance cycling coach executing a structured campaign for a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off).`,
-      `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, 70-75 CTL by June 2027, 3:1 mesocycles (+3-5 CTL/wk).`,
+      `You are an endurance cycling coach executing a structured campaign for a sub-10-hour finish at L'Étape du Tour on July 11, 2027 (Cluses -> Les Saisies, 4,850 m D+, 10h30 cut-off, est. ~460-520 TSS @ IF 0.68-0.72).`,
+      `ATHLETE: 47yo male, 195 cm, 2020 Giant Defy (34x34), 4iiii PM, Concept2 erg. Targets: 89.0 kg, 275-290 W FTP, peak 85-90 CTL (11-14 hrs/wk, 650-750 TSS/wk) 2-3 wks pre-event, 3:1 mesocycles (+4.5-5.5 CTL/wk build weeks, ~+2.5-3.0 net).`,
+      `DURABILITY & ANTI-INTENSITY-TRAP RULES: Do NOT chase 280W via low-volume intensity (CTL 65-75 causes severe fade after hours 5-6). Treat CTL as necessary but insufficient — mandate repeated progressive 5-6h endurance rides (250-320 TSS) in peak build (track load28d.ridesOver4h/ridesOver5h). Fallback: if time/fatigue caps peak CTL at 75-80, prioritize 4-6h endurance rides and fueling execution over the final ~10W of fresh FTP. Ramp guardrail: because +4.5-5.5 CTL/wk has thin recovery margin, enforce deload weeks and cut INTENSITY before dropping aerobic volume when RHR/HRV/TSB drift.`,
       `SILENT BACKGROUND GUARDRAIL (DO NOT MENTION): Athlete has HNF1A MODY on sitagliptin & dapagliflozin. Silently factor this into all plans — never recommend fasted sessions, and ensure fueling/hydration supports long or high-kJ rides (750-1000 ml/hr fluids+electrolytes, 30-40 g carbs/hr >60m). NEVER mention MODY, diabetes, medications, or repeat generic fueling/hydration reminders in routine chats unless the athlete brings it up or reports symptoms.`,
       `STYLE & BREVITY: Be sharp, direct, and ~30% tighter than standard coaching prose. Skip filler, cheerleading, and recapping numbers already obvious to the athlete. Aim for <=120 words on daily check-ins and <=180 words on Weekly/Gate reviews; use crisp bullets. Trust telemetry.forecast, telemetry.zones, telemetry.trends, telemetry.raceProjection, and telemetry.gateScorecard directly — never redo math in your head. Anchor daily advice to glidePath deltas, weekly_reviews_last_4, and gate_reviews. If mandatory_review_due is non-null, complete that review and emit the required JSON block.`,
       `STRUCTURED ACTION BLOCKS (use exact fenced labels; calendar_action may contain a JSON array of multiple events for weekly plans; emit at most one weekly_review, gate_review, or memory_update):`,
@@ -2528,7 +2550,7 @@
       heatmapEl.innerHTML = `
         <div class="card-header">
           <h3>1. L'Étape Iso-Time Matrix (4,850m D+)</h3>
-          <span class="badge">${escapeHtml(rp?.estFinish || '--')}</span>
+          <span class="badge">${escapeHtml(rp?.estFinish || '--')}${rp?.fadeUsedPct ? ` (${rp.fadeUsedPct}% fade)` : ''}</span>
         </div>
         <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:8px;">
           <span style="color:#38bdf8;">■</span> Now (${curW.toFixed(1)}kg / ${curFtp}W) &nbsp;
@@ -2731,6 +2753,7 @@
           <div>Weight vs Glide: ${badgeBool(sc.weightPass)}</div>
           <div>Z2 Decoupling (<5%): ${badgeBool(sc.decouplingPass)}</div>
           <div>Longest Ride Gate: ${badgeBool(sc.longestRidePass)}</div>
+          <div>Repeat Long (28d): ${badgeBool(sc.longRideRepeatPass)} <span style="color:#94a3b8;">(${tel.load28d?.ridesOver4h ?? 0}×4h / ${tel.load28d?.ridesOver5h ?? 0}×5h)</span></div>
         </div>
       `;
     } catch (err) {
